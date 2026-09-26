@@ -93,7 +93,12 @@ data class DatabaseConfiguration(
      * upper bound; SQLite caps it to the native build or platform limit, including on 32-bit builds.
      * SQLCipher does not memory map encrypted database pages.
      */
-    val mmapSizeBytes: Long? = null
+    val mmapSizeBytes: Long? = null,
+    /**
+     * Database format used for encrypted connections. Defaults to SQLCipher 4 so existing encrypted databases continue
+     * to open after the native runtime moves to SQLCipher 5.
+     */
+    val sqlCipherCompatibility: SQLCipherCompatibility = SQLCipherCompatibility.V4
 ) {
     init {
         require(borrowWaitTimeoutMillis >= -1L) {
