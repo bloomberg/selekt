@@ -30,7 +30,12 @@ add_executable(selekt_mmap_test
 )
 set_target_properties(selekt_mmap_test PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
 target_include_directories(selekt_mmap_test PRIVATE ../../sqlite3/generated/include/sqlite3)
-target_compile_definitions(selekt_mmap_test PRIVATE SQLITE_THREADSAFE=0 SQLITE_OMIT_LOAD_EXTENSION)
+# SQLCipher 5 includes its codec by default; this unkeyed test must explicitly omit it.
+target_compile_definitions(selekt_mmap_test PRIVATE
+  OMIT_SQLCIPHER
+  SQLITE_THREADSAFE=0
+  SQLITE_OMIT_LOAD_EXTENSION
+)
 selekt_configure_sqlite_mmap(selekt_mmap_test)
 
 set(SELEKT_EXPECTED_POINTER_BITS "" CACHE STRING "Required pointer width for the native regression")

@@ -98,7 +98,12 @@ data class DatabaseConfiguration(
      * SQLite journal mode to apply and verify on physical connections; `null` preserves SQLite's current mode.
      * In-memory databases use MEMORY unless OFF is requested.
      */
-    val journalMode: SQLiteJournalMode? = null
+    val journalMode: SQLiteJournalMode? = null,
+    /**
+     * Database format used for encrypted connections. Defaults to SQLCipher 4 so existing encrypted databases continue
+     * to open after the native runtime moves to SQLCipher 5.
+     */
+    val sqlCipherCompatibility: SQLCipherCompatibility = SQLCipherCompatibility.V4
 ) {
     init {
         require(borrowWaitTimeoutMillis >= -1L) {
