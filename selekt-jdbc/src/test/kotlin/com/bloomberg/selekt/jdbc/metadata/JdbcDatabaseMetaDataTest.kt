@@ -315,12 +315,6 @@ internal class JdbcDatabaseMetaDataTest {
             getProcedureColumns(null, null, "%", "%")
         }
         assertFailsWith<SQLException> {
-            getSchemas()
-        }
-        assertFailsWith<SQLException> {
-            catalogs
-        }
-        assertFailsWith<SQLException> {
             getTablePrivileges(null, null, "%")
         }
         assertFailsWith<SQLException> {
@@ -590,9 +584,9 @@ internal class JdbcDatabaseMetaDataTest {
 
     @Test
     fun getSchemasWithParameters() {
-        assertFailsWith<SQLException> {
-            metaData.getSchemas("catalog", "schema")
-        }
+        metaData.getSchemas("catalog", "schema").use { assertFalse(it.next()) }
+        metaData.schemas.use { assertFalse(it.next()) }
+        metaData.catalogs.use { assertFalse(it.next()) }
     }
 
     @Test

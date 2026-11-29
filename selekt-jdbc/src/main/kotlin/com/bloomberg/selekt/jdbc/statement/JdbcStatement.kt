@@ -114,6 +114,87 @@ internal fun String.isWalCheckpoint(): Boolean {
     return name.all { it <= '\u007F' } && name.equals("wal_checkpoint", ignoreCase = true)
 }
 
+// Direct connection-local function calls must observe the primary connection that executes JDBC writes.
+// SQLite's read-only/column metadata does not expose function names. Tokenize parameters and quoted text
+// as indivisible tokens; a CTE column list cannot be a call to one of these zero-argument functions.
+internal fun String.readsConnectionState(): Boolean {
+    var index = 0
+    while (index < length) {
+        val start = leadingTokenIndex(index, skipEmptyStatements = false)
+        val parameterEnd = parameterEnd(start)
+        if (parameterEnd > start) {
+            index = parameterEnd
+            continue
+        }
+        val end = identifierEnd(start)
+        if (isConnectionFunction(start, end) && isEmptyFunctionCall(end)) {
+            return true
+        }
+        index = maxOf(start + 1, end)
+    }
+    return false
+}
+
+private fun String.isConnectionFunction(start: Int, end: Int): Boolean {
+    if (end <= start) {
+        return false
+    }
+    val quoted = getOrNull(start) in listOf('"', '`', '[')
+    val name = if (quoted && end > start + 1) { substring(start + 1, end - 1) } else { substring(start, end) }
+    return name.equals("last_insert_rowid", ignoreCase = true) ||
+        name.equals("changes", ignoreCase = true) || name.equals("total_changes", ignoreCase = true)
+}
+
+private fun String.parameterEnd(start: Int): Int = when (getOrNull(start)) {
+    '?' -> {
+        var end = start + 1
+        while (getOrNull(end) in '0'..'9') {
+            ++end
+        }
+        end
+    }
+    ':', '@', '$' -> namedParameterEnd(start + 1)
+    else -> start
+}
+
+// SQLite permits Tcl-style namespace separators and a parenthesized suffix in named parameters.
+private fun String.namedParameterEnd(start: Int): Int {
+    var index = start
+    while (index < length) {
+        index = when {
+            this[index].isSqliteIdentifierCharacter() -> index + 1
+            startsWith("::", index) -> index + 2
+            else -> break
+        }
+    }
+    return if (getOrNull(index) == '(') { parameterSuffixEnd(index + 1) } else { index }
+}
+
+private fun String.parameterSuffixEnd(start: Int): Int {
+    var index = start
+    while (index < length && this[index] != ')' && this[index] !in " \t\n\r\u000B\u000C") {
+        ++index
+    }
+    return if (getOrNull(index) == ')') { index + 1 } else { index }
+}
+
+// These functions take no arguments, whereas a CTE column list always contains identifiers.
+private fun String.isEmptyFunctionCall(afterName: Int): Boolean {
+    val open = leadingTokenIndex(afterName, skipEmptyStatements = false)
+    if (getOrNull(open) != '(') {
+        return false
+    }
+    val argument = leadingTokenIndex(open + 1, skipEmptyStatements = false)
+    // SQLite also accepts DISTINCT/ALL before an empty scalar-function argument list.
+    val modifierLength = when {
+        tokenEqualsAt(argument, "DISTINCT") -> "DISTINCT".length
+        tokenEqualsAt(argument, "ALL") -> "ALL".length
+        else -> 0
+    }
+    val close = leadingTokenIndex(argument + modifierLength, skipEmptyStatements = false)
+    return getOrNull(close) == ')'
+}
+
 private fun String.identifierEnd(start: Int): Int {
     val first = getOrNull(start) ?: return start
     return when (first) {
@@ -339,18 +420,12 @@ open class JdbcStatement internal constructor(
                 queryUpTo(sql, args, 1, signal)
             }
         }
-        // A read-only manual transaction deliberately materialises its result. Keeping a streaming
-        // SQLite statement open there would pin a WAL snapshot beyond this call and can block a
-        // FULL checkpoint. Auto-commit read-only queries have no such transaction-lifetime contract.
-        val shouldStream = statementState.resultSetType == ResultSet.TYPE_FORWARD_ONLY &&
-            (!connection.isReadOnly || connection.autoCommit)
-        if (shouldStream) {
-            database.queryForwardOnly(sql, args, signal)
-        } else if (statementState.maxRows > 0) {
-            database.queryUpTo(sql, args, statementState.maxRows, signal)
-        } else {
-            database.query(sql, args, signal)
+        if (sql.readsConnectionState()) {
+            return@withSession database.withPrimaryConnection {
+                queryResult(sql, args, signal)
+            }
         }
+        database.queryResult(sql, args, signal)
     }
 
     @JvmOverloads
@@ -370,16 +445,29 @@ open class JdbcStatement internal constructor(
                 queryUpTo(sql, args, 1, signal)
             }
         }
-        val shouldStream = statementState.resultSetType == ResultSet.TYPE_FORWARD_ONLY &&
-            (!connection.isReadOnly || connection.autoCommit)
-        if (shouldStream) {
-            database.queryForwardOnly(sql, args, signal)
-        } else if (statementState.maxRows > 0) {
-            database.queryUpTo(sql, args, statementState.maxRows, signal)
-        } else {
-            database.query(sql, args, signal)
+        if (!isReadOnly || sql.readsConnectionState()) {
+            return@withSession database.withPrimaryConnection {
+                queryResult(sql, args, signal)
+            }
         }
+        database.queryResult(sql, args, signal)
     }
+
+    private fun SQLDatabase.queryResult(sql: String, args: Array<Any?>, signal: CancellationSignal): ICursor = when {
+        canStreamResults() -> queryForwardOnly(sql, args, signal)
+        statementState.maxRows > 0 -> queryUpTo(sql, args, statementState.maxRows, signal)
+        else -> query(sql, args, signal)
+    }
+
+    private fun SQLDatabase.queryResult(sql: String, args: ParameterRow, signal: CancellationSignal): ICursor = when {
+        canStreamResults() -> queryForwardOnly(sql, args, signal)
+        statementState.maxRows > 0 -> queryUpTo(sql, args, statementState.maxRows, signal)
+        else -> query(sql, args, signal)
+    }
+
+    // Materialising read-only manual transactions prevents a streaming cursor pinning a WAL snapshot past this call.
+    private fun canStreamResults(): Boolean = statementState.resultSetType == ResultSet.TYPE_FORWARD_ONLY &&
+        (!connection.isReadOnly || connection.autoCommit)
 
     private fun checkReadOnlyQuery(sql: String, args: Array<Any?>) {
         if (connection.isReadOnly) {
@@ -460,6 +548,7 @@ open class JdbcStatement internal constructor(
     override fun getMoreResults(): Boolean {
         checkClosed()
         currentResultSet?.close()
+        statementState.updateCount = -1
         return false
     }
 

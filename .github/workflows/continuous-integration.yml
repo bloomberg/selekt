@@ -596,6 +596,9 @@ jobs:
       - name: 'Unit tests'
         run: ./gradlew :selekt-android:testDebugUnitTest :selekt-java:test :selekt-jdbc:test :selekt-jdbc:testJava25 :selekt-sqlite3-classes:test :selekt-sqlite3-classes:testJava25 :selekt-common:test :koverHtmlReport -x integrationTest ${{ env.SCAN }}
 
+      - name: 'JDBC framework compatibility tests (JNI and FFM)'
+        run: ./gradlew :selekt-jdbc:frameworkIntegrationTest :selekt-jdbc:frameworkIntegrationTestJava25 ${{ env.SCAN }}
+
       - name: 'Archive test reports'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
@@ -607,6 +610,8 @@ jobs:
             selekt-java/build/reports/tests/test
             selekt-jdbc/build/reports/tests/test
             selekt-jdbc/build/reports/tests/testJava25
+            selekt-jdbc/build/reports/tests/frameworkIntegrationTest
+            selekt-jdbc/build/reports/tests/frameworkIntegrationTestJava25
             selekt-sqlite3-classes/build/reports/tests/test
             selekt-sqlite3-classes/build/reports/tests/testJava25
 
