@@ -206,6 +206,9 @@ target_compile_definitions(selekt PUBLIC
   SQLITE_USE_URI=1
 )
 
+include(../cmake/SQLiteMmap.cmake)
+selekt_configure_sqlite_mmap(selekt)
+
 if(SELEKT_ENABLE_VEC1)
   target_compile_definitions(selekt PUBLIC VEC1_STATIC)
 endif()

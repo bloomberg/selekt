@@ -40,6 +40,7 @@ internal class DatabaseConfigurationTest {
         assertEquals(DatabaseConfiguration.PLATFORM_DEFAULT_CURSOR_WINDOW_SIZE, configuration.cursorWindowSize)
         assertEquals(DatabaseConfiguration.PLATFORM_DEFAULT_CURSOR_WINDOW_BYTE_SIZE, configuration.cursorWindowByteSize)
         assertEquals(null, configuration.pageCacheSizeKiB)
+        assertEquals(null, configuration.mmapSizeBytes)
     }
 
     @Test
@@ -83,6 +84,14 @@ internal class DatabaseConfigurationTest {
         assertEquals(-1L, configuration(1).borrowWaitTimeoutMillis)
         assertEquals(0L, configuration(1).copy(borrowWaitTimeoutMillis = 0L).borrowWaitTimeoutMillis)
         assertFailsWith<IllegalArgumentException> { configuration(1).copy(borrowWaitTimeoutMillis = -2L) }
+    }
+
+    @Test
+    fun mmapSizeUsesNonNegativeLongValues() {
+        listOf(0L, 8L * 1024 * 1024 * 1024, 50L * 1024 * 1024 * 1024, Long.MAX_VALUE).forEach { size ->
+            assertEquals(size, configuration(1).copy(mmapSizeBytes = size).mmapSizeBytes)
+        }
+        assertFailsWith<IllegalArgumentException> { configuration(1).copy(mmapSizeBytes = -1L) }
     }
 
     @Test

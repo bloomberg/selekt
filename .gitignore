@@ -19,5 +19,6 @@ local.properties
 
 **/CMakeCache.txt
 **/*.cmake
+!SQLite3/cmake/*.cmake
 **/CMakeFiles
 **/MakeFile

@@ -86,7 +86,14 @@ data class DatabaseConfiguration(
      * Foreign-key enforcement on each physical connection, including connections created after eviction.
      * `null` preserves SQLite's compiled default.
      */
-    val foreignKeys: Boolean? = null
+    val foreignKeys: Boolean? = null,
+    /**
+     * Maximum bytes of a database file to memory map on each physical connection, including replacements after eviction.
+     * `null` preserves SQLite's default; `0` disables memory mapping. Any non-negative [Long] is accepted as a requested
+     * upper bound; SQLite caps it to the native build or platform limit, including on 32-bit builds.
+     * SQLCipher does not memory map encrypted database pages.
+     */
+    val mmapSizeBytes: Long? = null
 ) {
     init {
         require(borrowWaitTimeoutMillis >= -1L) {
@@ -105,6 +112,9 @@ data class DatabaseConfiguration(
         }
         require(pageCacheSizeKiB == null || pageCacheSizeKiB > 0) {
             "Page cache size must be positive when specified, but was $pageCacheSizeKiB."
+        }
+        require(mmapSizeBytes == null || mmapSizeBytes >= 0L) {
+            "Memory map size must be non-negative when specified, but was $mmapSizeBytes."
         }
     }
 

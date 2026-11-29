@@ -3,6 +3,7 @@ Change Log
 
 ## Version 1.7.5
 
+* Configure mmap on every pooled JDBC connection; allow mappings up to 64 GiB on 64-bit builds.
 * Fix JDBC compatibility with Hibernate, jOOQ and HikariCP.
 
 ## Version 1.7.4
