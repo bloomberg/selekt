@@ -1,6 +1,10 @@
 Change Log
 ==========
 
+## Version 1.7.5
+
+* Fix JDBC compatibility with Hibernate, jOOQ and HikariCP.
+
 ## Version 1.7.4
 
 * Fix vec1 zero-dimension fuzz crash.
