@@ -649,9 +649,9 @@ internal class JdbcDatabaseMetaData(
     override fun getSchemas(
         catalog: String?,
         schemaPattern: String?
-    ): ResultSet = throw SQLFeatureNotSupportedException("getSchemas not implemented")
+    ): ResultSet = executeMetadataQuery("SELECT NULL AS TABLE_SCHEM, NULL AS TABLE_CATALOG WHERE 0")
 
-    override fun getCatalogs(): ResultSet = throw SQLFeatureNotSupportedException("getCatalogs not implemented")
+    override fun getCatalogs(): ResultSet = executeMetadataQuery("SELECT NULL AS TABLE_CAT WHERE 0")
 
     override fun getTableTypes(): ResultSet = executeMetadataQuery("""
         SELECT 'TABLE' as TABLE_TYPE

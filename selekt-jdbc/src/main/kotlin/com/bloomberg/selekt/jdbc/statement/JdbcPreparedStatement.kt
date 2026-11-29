@@ -59,13 +59,15 @@ private const val MAX_STREAM_LENGTH = 1_000_000_000
 
 private const val READER_BUFFER_SIZE = 8_192
 
+@Suppress("LongParameterList")
 internal class PreparedStatementCacheEntry(
     val sql: String,
     resultSetType: Int,
     resultSetConcurrency: Int,
     resultSetHoldability: Int,
     val parameterCount: Int,
-    val readOnly: Boolean
+    val readOnly: Boolean,
+    val returnsRows: Boolean = readOnly
 ) : JdbcStatementState(resultSetType, resultSetConcurrency, resultSetHoldability) {
     val isWalCheckpoint = sql.isWalCheckpoint()
     val parameterRow = ParameterRow(parameterCount)
@@ -152,6 +154,12 @@ private fun prepareCacheEntry(
     resultSetHoldability: Int
 ): PreparedStatementCacheEntry = try {
     connection.withSession {
+        // SQLite's parser supplies result shape (sqlite3_column_count) independently of write status
+        // (sqlite3_stmt_readonly), including WITH/RECURSIVE ... INSERT/UPDATE/DELETE ... RETURNING
+        // and RETURNING expressions. CTE bodies are queries (SELECT/VALUES); SQLite rejects DML inside them.
+        // Result shape is available before execution, even if no rows will match.
+        // Text scans serve JDBC connection policies and the simple INSERT/REPLACE generated-key path;
+        // they do not decide whether a prepared statement returns rows.
         database.prepare(sql).use { statement ->
             PreparedStatementCacheEntry(
                 sql,
@@ -159,7 +167,8 @@ private fun prepareCacheEntry(
                 resultSetConcurrency,
                 resultSetHoldability,
                 statement.parameterCount,
-                statement.isReadOnly
+                statement.isReadOnly,
+                statement.columnCount > 0
             )
         }
     }
@@ -328,7 +337,7 @@ internal class JdbcPreparedStatement private constructor(
     }
 
     private fun executeWithSignal(signal: CancellationSignal): Boolean {
-        if (readOnly || isWalCheckpoint) {
+        if (cacheEntry.returnsRows || readOnly || isWalCheckpoint) {
             executeRead(signal)
             return true
         }
@@ -338,6 +347,15 @@ internal class JdbcPreparedStatement private constructor(
     }
 
     private fun executeRead(signal: CancellationSignal): ResultSet {
+        if (!readOnly) {
+            connection.checkWritable()
+            if (!isWalCheckpoint && resultSetType != ResultSet.TYPE_FORWARD_ONLY) {
+                throw SQLFeatureNotSupportedException("Write queries require forward-only result sets")
+            }
+            connection.ensureTransaction(isWalCheckpoint)
+        }
+        // A writable RETURNING query uses ForwardCursor to retain the primary connection and native statement
+        // until exhaustion, close or step failure; the manual transaction remains owned by the JDBC session.
         val cursor = queryWithMaxRows(sql, parameterRow, signal, readOnly, isWalCheckpoint)
         return trackResultSet(
             JdbcResultSet(
@@ -354,7 +372,7 @@ internal class JdbcPreparedStatement private constructor(
         return try {
             withCancellation(signal, primary = true) {
                 connection.ensureTransaction(isWalCheckpoint)
-                executeBoundUpdate()
+                executeBoundUpdate().also { cacheEntry.updateCount = it }
             }
         } catch (e: OperationCancelledException) {
             throw SQLExceptionMapper.mapCancellation(e)

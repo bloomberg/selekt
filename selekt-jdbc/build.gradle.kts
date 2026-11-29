@@ -21,6 +21,7 @@ import org.gradle.api.attributes.LibraryElements
 import org.gradle.api.attributes.Usage
 import org.gradle.api.attributes.java.TargetJvmVersion
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 description = "Selekt JDBC library."
 
@@ -86,6 +87,83 @@ dependencies {
     testImplementation(libs.exposed.jdbc)
     testImplementation(libs.jazzer.junit)
     testImplementation(libs.xerial.sqlite.jdbc)
+}
+
+// These framework releases require Java 17; the published driver remains Java 11-compatible.
+val frameworkIntegrationTest = sourceSets.create("frameworkIntegrationTest") {
+    compileClasspath += sourceSets.main.get().output
+    runtimeClasspath += sourceSets.main.get().output
+    resources.srcDir(layout.buildDirectory.dir("intermediates/libs"))
+}
+configurations[frameworkIntegrationTest.implementationConfigurationName].extendsFrom(configurations.implementation.get())
+configurations[frameworkIntegrationTest.runtimeOnlyConfigurationName].extendsFrom(configurations.runtimeOnly.get())
+listOf(
+    frameworkIntegrationTest.compileClasspathConfigurationName,
+    frameworkIntegrationTest.runtimeClasspathConfigurationName
+).forEach {
+    configurations[it].attributes.attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 17)
+}
+
+dependencies {
+    add(frameworkIntegrationTest.implementationConfigurationName, platform(libs.junit.bom))
+    add(frameworkIntegrationTest.implementationConfigurationName, libs.hikaricp)
+    add(frameworkIntegrationTest.implementationConfigurationName, libs.hibernate.core)
+    add(frameworkIntegrationTest.implementationConfigurationName, libs.hibernate.community.dialects)
+    add(frameworkIntegrationTest.implementationConfigurationName, libs.jooq)
+    add(frameworkIntegrationTest.implementationConfigurationName, libs.junit.jupiter.params)
+    add(frameworkIntegrationTest.implementationConfigurationName, libs.xerial.sqlite.jdbc)
+    add(frameworkIntegrationTest.runtimeOnlyConfigurationName, libs.junit.jupiter.engine)
+    add(frameworkIntegrationTest.runtimeOnlyConfigurationName, libs.junit.platform.launcher)
+}
+
+tasks.named<JavaCompile>(frameworkIntegrationTest.compileJavaTaskName) {
+    javaCompiler.set(javaToolchains.compilerFor {
+        languageVersion.set(JavaLanguageVersion.of(17))
+    })
+    options.release.set(17)
+}
+tasks.named<KotlinCompile>(frameworkIntegrationTest.getCompileTaskName("kotlin")) {
+    compilerOptions.jvmTarget.set(JvmTarget.JVM_17)
+}
+
+val frameworkJava25RuntimeClasspath = configurations.create("frameworkJava25RuntimeClasspath") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    extendsFrom(
+        configurations[frameworkIntegrationTest.implementationConfigurationName],
+        configurations[frameworkIntegrationTest.runtimeOnlyConfigurationName]
+    )
+    attributes {
+        attribute(Bundling.BUNDLING_ATTRIBUTE, objects.named(Bundling.EXTERNAL))
+        attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category.LIBRARY))
+        attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements.JAR))
+        attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 25)
+        attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
+    }
+}
+
+listOf("frameworkIntegrationTest" to 17, "frameworkIntegrationTestJava25" to 25).forEach { (taskName, javaVersion) ->
+    tasks.register<Test>(taskName) {
+        description = "Tests Hibernate, jOOQ and HikariCP against Selekt and Xerial on Java $javaVersion."
+        group = "verification"
+        testClassesDirs = frameworkIntegrationTest.output.classesDirs
+        classpath = if (javaVersion == 25) {
+            frameworkIntegrationTest.output + sourceSets.main.get().output + frameworkJava25RuntimeClasspath
+        } else {
+            frameworkIntegrationTest.runtimeClasspath
+        }
+        javaLauncher.set(javaToolchains.launcherFor {
+            languageVersion.set(JavaLanguageVersion.of(javaVersion))
+        })
+        if (javaVersion == 25) {
+            jvmArgs("--enable-native-access=ALL-UNNAMED")
+        }
+        shouldRunAfter("test", "testJava25")
+    }
+}
+
+tasks.named("check") {
+    dependsOn("frameworkIntegrationTest", "frameworkIntegrationTestJava25")
 }
 
 val jvmFuzzProfile = providers.gradleProperty("selekt.fuzz.profile").getOrElse("smoke")

@@ -2,6 +2,7 @@
 
 [versions]
 benchmark = "1.5.0"
+hibernate = "6.6.59.Final"
 jmh = "1.37"
 lint = "31.5.2"
 room = "2.8.5"
@@ -30,9 +31,13 @@ exposed-bom = { module = "org.jetbrains.exposed:exposed-bom", version = "1.6.0" 
 exposed-core = { module = "org.jetbrains.exposed:exposed-core" }
 exposed-jdbc = { module = "org.jetbrains.exposed:exposed-jdbc" }
 findbugs-jsr305 = { module = "com.google.code.findbugs:jsr305", version = "3.0.2" }
+hikaricp = { module = "com.zaxxer:HikariCP", version = "7.1.0" }
+hibernate-core = { module = "org.hibernate.orm:hibernate-core", version.ref = "hibernate" }
+hibernate-community-dialects = { module = "org.hibernate.orm:hibernate-community-dialects", version.ref = "hibernate" }
 jazzer-junit = { module = "com.code-intelligence:jazzer-junit", version = "0.30.0" }
 jmh-core = { module = "org.openjdk.jmh:jmh-core", version.ref = "jmh" }
 jmh-generator-annprocess = { module = "org.openjdk.jmh:jmh-generator-annprocess", version.ref = "jmh" }
+jooq = { module = "org.jooq:jooq", version = "3.19.40" }
 junit-junit = { module = "junit:junit", version = "4.13.2" }
 junit-bom = { module = "org.junit:junit-bom", version = "5.10.2" }
 junit-jupiter-engine = { module = "org.junit.jupiter:junit-jupiter-engine" }

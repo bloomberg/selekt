@@ -570,6 +570,12 @@ class SQLDatabase(
         cancellationSignal
     )
 
+    /** Retains the primary connection while [block] runs and until any returned streaming cursor is closed. */
+    @JvmSynthetic
+    fun <T> withPrimaryConnection(block: SQLDatabase.() -> T): T = pledge {
+        session().execute(primary = true) { block() }
+    }
+
     fun <T> withCancellationSignal(
         cancellationSignal: CancellationSignal,
         primary: Boolean = false,
