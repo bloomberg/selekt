@@ -166,6 +166,7 @@ val generateHostPgoProfile = tasks.register<Exec>("generateHostPgoProfile") {
     inputs.file("benchmarks/native_sqlite_benchmark.c")
     inputs.file("CMakeLists.txt")
     inputs.file("sqlite3/CMakeLists.txt")
+    inputs.file("cmake/SQLiteMmap.cmake")
     inputs.files(fileTree("sqlite3/extensions/vec1") { include("*.c", "*.h") })
     inputs.file("sqlite3_jni.cpp")
     inputs.file(generatedCppDir.resolve("sqlite3.c"))

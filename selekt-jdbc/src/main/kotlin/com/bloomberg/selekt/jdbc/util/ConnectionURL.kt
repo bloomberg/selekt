@@ -29,6 +29,7 @@ import java.util.Properties
  * - busyTimeout: SQLite busy timeout in milliseconds (integer)
  * - pageCacheSizeKiB: Approximate page-cache size per physical connection in KiB; applied as a negative SQLite
  *   `PRAGMA cache_size` value so SQLite interprets it as KiB rather than pages (positive integer)
+ * - mmapSizeBytes: Maximum bytes to memory map per physical connection (non-negative long; 0 disables mmap)
  * - journalMode: SQLite journal mode (DELETE, WAL, MEMORY, etc.)
  * - foreignKeys: Enable foreign key constraints (true/false)
  *

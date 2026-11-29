@@ -49,6 +49,9 @@ internal const val DEFAULT_JDBC_POOL_SIZE = 4
  * - busyTimeout: SQLite busy timeout in milliseconds (integer, default: 2500)
  * - pageCacheSizeKiB: Approximate page-cache size per physical connection in KiB, applied as a negative SQLite
  *   `PRAGMA cache_size` value so SQLite interprets it as KiB rather than pages (positive integer, optional)
+ * - mmapSizeBytes: Maximum bytes to memory map per physical connection (non-negative long, optional; 0 disables mmap).
+ *   Any non-negative long is accepted; SQLite caps it to its native/platform limit, including on 32-bit builds.
+ *   Encrypted database pages are not memory mapped.
  * - cursorWindowSize: Maximum rows retained in a scrollable cursor window (positive integer, default: 1024)
  * - cursorWindowByteSize: Maximum estimated bytes retained in a scrollable cursor window (integer, default: 2097152)
  * - journalMode: SQLite journal mode (DELETE, WAL, MEMORY, etc., default: WAL)
@@ -82,6 +85,7 @@ class SelektDriver : Driver {
         private const val PROPERTY_POOL_SIZE = "poolSize"
         private const val PROPERTY_BUSY_TIMEOUT = "busyTimeout"
         private const val PROPERTY_PAGE_CACHE_SIZE_KIB = "pageCacheSizeKiB"
+        private const val PROPERTY_MMAP_SIZE_BYTES = "mmapSizeBytes"
         private const val PROPERTY_CURSOR_WINDOW_SIZE = "cursorWindowSize"
         private const val PROPERTY_CURSOR_WINDOW_BYTE_SIZE = "cursorWindowByteSize"
         private const val PROPERTY_JOURNAL_MODE = "journalMode"
@@ -169,6 +173,10 @@ class SelektDriver : Driver {
                 info.getProperty(PROPERTY_PAGE_CACHE_SIZE_KIB)
             ).apply {
                 description = "Approximate page-cache size per physical connection in KiB"
+                required = false
+            },
+            DriverPropertyInfo(PROPERTY_MMAP_SIZE_BYTES, info.getProperty(PROPERTY_MMAP_SIZE_BYTES)).apply {
+                description = "Maximum memory map size per physical connection in bytes; 0 disables mmap"
                 required = false
             },
             DriverPropertyInfo(
@@ -262,6 +270,7 @@ class SelektDriver : Driver {
             maxConnectionPoolSize = poolSize,
             busyTimeoutMillis = busyTimeout,
             pageCacheSizeKiB = pageCacheSizeKiB,
+            mmapSizeBytes = getNonNegativeLongProperty(PROPERTY_MMAP_SIZE_BYTES),
             foreignKeys = getStrictBooleanProperty(PROPERTY_FOREIGN_KEYS, true),
             useNativeTransactionListeners = true,
             cursorWindowSize = cursorWindowSize,
@@ -300,6 +309,7 @@ class SelektDriver : Driver {
         val propertiesString = listOf(
             PROPERTY_BUSY_TIMEOUT,
             PROPERTY_PAGE_CACHE_SIZE_KIB,
+            PROPERTY_MMAP_SIZE_BYTES,
             PROPERTY_CURSOR_WINDOW_SIZE,
             PROPERTY_CURSOR_WINDOW_BYTE_SIZE,
             PROPERTY_FOREIGN_KEYS,
@@ -319,5 +329,11 @@ class SelektDriver : Driver {
 internal fun Properties.getPositiveIntProperty(name: String): Int? = getProperty(name)?.let { value ->
     val parsedValue = requireNotNull(value.toIntOrNull()) { "$name must be an integer" }
     require(parsedValue > 0) { "$name must be positive" }
+    parsedValue
+}
+
+internal fun Properties.getNonNegativeLongProperty(name: String): Long? = getProperty(name)?.let { value ->
+    val parsedValue = requireNotNull(value.toLongOrNull()) { "$name must be a 64-bit integer" }
+    require(parsedValue >= 0L) { "$name must be non-negative" }
     parsedValue
 }

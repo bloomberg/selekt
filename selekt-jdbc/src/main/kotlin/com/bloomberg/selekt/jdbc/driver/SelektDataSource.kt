@@ -91,6 +91,9 @@ internal class DataSourceLifecycle {
 /**
  * Owns in-memory databases until [close] or replacement of their encryption configuration.
  * Closing the final JDBC connection does not discard an in-memory database owned by this data source.
+ * Each connection request captures the database path and connection settings together. Individual setters publish
+ * separate updates; a sequence of setter calls is not a batch update. Existing connections retain their settings.
+ * Configure related settings before sharing the data source when they must take effect together.
  */
 @Suppress("TooGenericExceptionCaught")
 class SelektDataSource internal constructor(
@@ -102,6 +105,7 @@ class SelektDataSource internal constructor(
         private const val PROPERTY_BORROW_WAIT_TIMEOUT = "borrowWaitTimeoutMillis"
         private const val PROPERTY_BUSY_TIMEOUT = "busyTimeout"
         private const val PROPERTY_PAGE_CACHE_SIZE_KIB = "pageCacheSizeKiB"
+        private const val PROPERTY_MMAP_SIZE_BYTES = "mmapSizeBytes"
         private const val PROPERTY_CURSOR_WINDOW_SIZE = "cursorWindowSize"
         private const val PROPERTY_CURSOR_WINDOW_BYTE_SIZE = "cursorWindowByteSize"
         private const val PROPERTY_FOREIGN_KEYS = "foreignKeys"
@@ -111,6 +115,7 @@ class SelektDataSource internal constructor(
 
     private val logger: Logger = LoggerFactory.getLogger(SelektDataSource::class.java)
     private val lifecycle = DataSourceLifecycle()
+    private val configurationLock = Any()
 
     @Volatile
     private var url: String = ""
@@ -118,15 +123,17 @@ class SelektDataSource internal constructor(
     @Volatile
     var databasePath: String = ""
         set(value) {
-            field = value
-            url = "jdbc:sqlite:$value"
+            synchronized(configurationLock) {
+                field = value
+                url = "jdbc:sqlite:$value"
+            }
         }
 
     @Volatile
     var maxPoolSize: Int = DEFAULT_JDBC_POOL_SIZE
         set(value) {
             require(value > 0) { "Pool size must be positive" }
-            field = value
+            synchronized(configurationLock) { field = value }
         }
 
     /** Maximum time to wait for the primary connection, in milliseconds, or `-1` to wait indefinitely. */
@@ -134,14 +141,14 @@ class SelektDataSource internal constructor(
     var borrowWaitTimeoutMillis: Long = -1L
         set(value) {
             require(value >= -1L) { "Connection borrow timeout must be non-negative or -1" }
-            field = value
+            synchronized(configurationLock) { field = value }
         }
 
     @Volatile
     var busyTimeout: Int = DatabaseConfiguration.COMMON_BUSY_TIMEOUT_MILLIS
         set(value) {
             require(value >= 0) { "Busy timeout must be non-negative" }
-            field = value
+            synchronized(configurationLock) { field = value }
         }
 
     /**
@@ -152,14 +159,29 @@ class SelektDataSource internal constructor(
     var pageCacheSizeKiB: Int? = null
         set(value) {
             require(value == null || value > 0) { "Page cache size must be positive when specified" }
-            field = value
+            synchronized(configurationLock) { field = value }
+        }
+
+    /**
+     * Maximum bytes to memory map per physical connection, or `null` for SQLite's default; `0` disables mmap.
+     * Any non-negative [Long] is accepted as a requested upper bound; SQLite caps it to the native build or platform
+     * limit, including on 32-bit builds. Encrypted database pages are not memory mapped.
+     * Each connection request snapshots this setting once for both its cache identity and physical configuration.
+     * Changes affect subsequent requests; existing connections retain their settings. An in-flight request may use
+     * the preceding value, and changing back to a previous value can reuse its cached database and connection pool.
+     */
+    @Volatile
+    var mmapSizeBytes: Long? = null
+        set(value) {
+            require(value == null || value >= 0L) { "Memory map size must be non-negative when specified" }
+            synchronized(configurationLock) { field = value }
         }
 
     @Volatile
     var cursorWindowSize: Int = DEFAULT_JDBC_CURSOR_WINDOW_SIZE
         set(value) {
             require(value > 0) { "Cursor window size must be positive" }
-            field = value
+            synchronized(configurationLock) { field = value }
         }
 
     @Volatile
@@ -168,7 +190,7 @@ class SelektDataSource internal constructor(
             require(value >= DatabaseConfiguration.MINIMUM_CURSOR_WINDOW_BYTE_SIZE) {
                 "Cursor window byte size must be at least ${DatabaseConfiguration.MINIMUM_CURSOR_WINDOW_BYTE_SIZE}"
             }
-            field = value
+            synchronized(configurationLock) { field = value }
         }
 
     @Volatile
@@ -182,11 +204,14 @@ class SelektDataSource internal constructor(
                 false
             }
             require(isValidMode) { "Invalid journal mode: $value" }
-            field = value
+            synchronized(configurationLock) { field = value }
         }
 
     @Volatile
     var foreignKeys: Boolean = true
+        set(value) {
+            synchronized(configurationLock) { field = value }
+        }
 
     private val keyLock = Any()
 
@@ -216,11 +241,12 @@ class SelektDataSource internal constructor(
                 "28000"
             )
         }
+        // The lifecycle read lock spans both snapshots and database acquisition. setEncryption() and close()
+        // require its write lock, so the captured key remains current when the connection settings are captured.
         val (encryptionKeyBytes, keyHash) = snapshotEncryptionKey()
         try {
             runCatching {
-                val connectionURL = buildConnectionURL()
-                val mergedProperties = buildConnectionProperties()
+                val (connectionURL, mergedProperties) = snapshotConnectionSettings()
                 val database = getOrCreateDatabase(connectionURL, mergedProperties, encryptionKeyBytes, keyHash)
                 runCatching {
                     JdbcConnection(database, connectionURL, mergedProperties)
@@ -324,11 +350,16 @@ class SelektDataSource internal constructor(
         return ConnectionURL.parse(url)
     }
 
+    private fun snapshotConnectionSettings(): Pair<ConnectionURL, Properties> = synchronized(configurationLock) {
+        buildConnectionURL() to buildConnectionProperties()
+    }
+
     private fun buildConnectionProperties(): Properties = Properties().apply {
         setProperty(PROPERTY_POOL_SIZE, maxPoolSize.toString())
         setProperty(PROPERTY_BORROW_WAIT_TIMEOUT, borrowWaitTimeoutMillis.toString())
         setProperty(PROPERTY_BUSY_TIMEOUT, busyTimeout.toString())
         pageCacheSizeKiB?.let { setProperty(PROPERTY_PAGE_CACHE_SIZE_KIB, it.toString()) }
+        mmapSizeBytes?.let { setProperty(PROPERTY_MMAP_SIZE_BYTES, it.toString()) }
         setProperty(PROPERTY_CURSOR_WINDOW_SIZE, cursorWindowSize.toString())
         setProperty(PROPERTY_CURSOR_WINDOW_BYTE_SIZE, cursorWindowByteSize.toString())
         setProperty(PROPERTY_JOURNAL_MODE, journalMode)
@@ -395,6 +426,7 @@ class SelektDataSource internal constructor(
             borrowWaitTimeoutMillis = borrowWaitTimeoutValue,
             busyTimeoutMillis = busyTimeoutValue,
             pageCacheSizeKiB = pageCacheSizeKiBValue,
+            mmapSizeBytes = properties.getNonNegativeLongProperty(PROPERTY_MMAP_SIZE_BYTES),
             foreignKeys = properties.getStrictBooleanProperty(PROPERTY_FOREIGN_KEYS, true),
             useNativeTransactionListeners = true,
             cursorWindowSize = cursorWindowSizeValue,
@@ -412,6 +444,9 @@ class SelektDataSource internal constructor(
         append("&busyTimeout=").append(properties.getProperty(PROPERTY_BUSY_TIMEOUT))
         properties.getProperty(PROPERTY_PAGE_CACHE_SIZE_KIB)?.let {
             append("&pageCacheSizeKiB=").append(it)
+        }
+        properties.getProperty(PROPERTY_MMAP_SIZE_BYTES)?.let {
+            append("&mmapSizeBytes=").append(it)
         }
         append("&cursorWindowSize=").append(properties.getProperty(PROPERTY_CURSOR_WINDOW_SIZE))
         append("&cursorWindowByteSize=").append(properties.getProperty(PROPERTY_CURSOR_WINDOW_BYTE_SIZE))
