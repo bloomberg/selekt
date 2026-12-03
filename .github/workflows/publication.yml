@@ -139,14 +139,14 @@ jobs:
             else
               case "$(uname -m)" in
                 x86_64)
-                  BASEOS_REPOMD_SHA256='e53f9e40a63f0d33eec3b1bb371dc842f62103f5a7d847de487191a74f81ecfb'
-                  APPSTREAM_REPOMD_SHA256='7704672a9ded299c89a763acdd84125baa63c6f4eccb45fc559bc9e8d784adf6'
+                  BASEOS_REPOMD_SHA256='5713e9e4def01909468a3515ab021589ad9e94e599f0029d070a282ab56e3d0d'
+                  APPSTREAM_REPOMD_SHA256='4de109ca62cc2b981df527652a868c72f09bfb771385d00bf0c2648fc687458a'
                   CODEREADY_REPOMD_SHA256='0d4e328ba8420e4cbec8b87f5fc98bbc67a3f1ba0f12951725eb5fffabc4a197'
                   PERL_NEVRA='perl-5.26.3-423.el8_10.1'
                   ;;
                 aarch64)
-                  BASEOS_REPOMD_SHA256='c78c64446bce20e533e4e3aa473dc1218a169c75234bc303d0693d1598609b5f'
-                  APPSTREAM_REPOMD_SHA256='d7554c36f8651d3486c433b876598026e38b03d5e40d3cfb1076e22e76eb8114'
+                  BASEOS_REPOMD_SHA256='8387f879613826b5dae1f1277d06c37372f1e2679262eb0ee5963c0e71dd2662'
+                  APPSTREAM_REPOMD_SHA256='76b23951f78cb653f2ea6e98ee7f0e9d61e408bb15517bbdb5a4d80206576fed'
                   CODEREADY_REPOMD_SHA256='9766f2e18acbb7ff9a28b0c1d35f5bad95b6ee8a403414c6150d6a254783e147'
                   PERL_NEVRA='perl-5.26.3-423.el8_10.1'
                   ;;
@@ -159,7 +159,7 @@ jobs:
               grep -q "^$APPSTREAM_REPOMD_SHA256  " /tmp/ubi-repomd.sha256
               grep -q "^$CODEREADY_REPOMD_SHA256  " /tmp/ubi-repomd.sha256
               dnf install -y --setopt=install_weak_deps=False --setopt=metadata_expire=never \
-                git-2.43.7-1.el8_10 \
+                git-2.43.7-2.el8_10 \
                 gcc-8.5.0-31.el8_10 \
                 gcc-c++-8.5.0-31.el8_10 \
                 clang-22.1.8-2.module+el8.10.0+24532+6f1944d0 \
@@ -175,7 +175,7 @@ jobs:
                 gnupg2-2.2.20-4.el8_10 \
                 file-5.33-27.el8_10 \
                 "$PERL_NEVRA" \
-                kernel-headers-4.18.0-553.190.1.el8_10 \
+                kernel-headers-4.18.0-553.192.1.el8_10 \
                 cmake-3.26.5-2.el8 \
                 diffutils-3.6-6.el8 \
                 tcl-8.6.8-2.el8 \
