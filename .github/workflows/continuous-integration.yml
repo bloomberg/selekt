@@ -18,6 +18,22 @@ jobs:
       - name: 'Test release ancestry gate'
         run: .github/scripts/verify-release-commit-test.sh
 
+  release-toolchains-test:
+    name: 'Release toolchain lock and offline publication tests'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 'Checkout'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: 'Test image lock validation and offline package setup'
+        run: |
+          python3 .github/scripts/release-toolchains.py resolve
+          python3 .github/scripts/release-toolchains-test.py
+          sh -n .github/toolchains/install-system-packages.sh
+          sh -n .github/toolchains/verify.sh
+
   native-fuzzing:
     name: 'Native fuzzing / Linux'
     uses: ./.github/workflows/native-fuzzing.yml
