@@ -33,6 +33,7 @@ internal class SlabArena(
     private var slab: MemorySegment = backingArena.allocate(capacity)
     private val retiredArenas = mutableListOf<Arena>()
     private var offset: Long = 0L
+    internal var inUse = false
 
     private fun grow(required: Long) {
         val grownArena = Arena.ofConfined()

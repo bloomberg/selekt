@@ -366,7 +366,19 @@ internal class ExternalSQLite(
     }
 
     private inline fun <T> withSlab(block: (SlabArena) -> T): T = if (SCOPED_SLAB.isBound()) {
-        block(SCOPED_SLAB.get().also(SlabArena::reset))
+        val slab = SCOPED_SLAB.get()
+        if (slab.inUse) {
+            // A callback may reenter while native code still holds pointers into the scoped slab.
+            SlabArena().use(block)
+        } else {
+            slab.reset()
+            slab.inUse = true
+            try {
+                block(slab)
+            } finally {
+                slab.inUse = false
+            }
+        }
     } else {
         SlabArena().use(block)
     }
