@@ -1,7 +1,14 @@
-name: 'Refresh release toolchains'
+name: 'Prepare release toolchains'
 
 on:
   workflow_dispatch:
+  workflow_call:
+  pull_request:
+    paths:
+      - '.github/toolchains/**'
+      - '.github/scripts/release-toolchains*'
+      - '.github/workflows/release-toolchains.yml'
+      - '.github/workflows/publication.yml'
 
 permissions:
   contents: read
@@ -9,7 +16,7 @@ permissions:
 jobs:
   build:
     name: 'Freeze ${{ matrix.platform }} toolchain'
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.event_name == 'release' || github.event_name == 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -43,6 +50,7 @@ jobs:
       - name: 'Checkout reviewed toolchain definition'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: 'Build image and smoke-test it offline'
@@ -59,9 +67,12 @@ jobs:
           mkdir -p toolchain-records
           docker run --rm --network none "$image:$tag" cat /opt/selekt-toolchain/packages.txt \
             > "toolchain-records/$PLATFORM-packages.txt"
+          docker run --rm --network none "$image:$tag" cat /opt/selekt-toolchain/repository-metadata.sha256 \
+            > "toolchain-records/$PLATFORM-repository-metadata.sha256"
           echo "TOOLCHAIN_IMAGE=$image:$tag" >> "$GITHUB_ENV"
 
       - name: 'Publish image and record immutable digest'
+        if: github.event_name != 'pull_request'
         env:
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -88,17 +99,20 @@ jobs:
           name: release-toolchain-${{ matrix.platform }}
           path: toolchain-records/*
           if-no-files-found: error
+          overwrite: true
           retention-days: 90
 
   manifest:
-    name: 'Prepare reviewed toolchain lock'
+    name: 'Record release toolchain lock'
     needs: build
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: 'Checkout'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: 'Download all four image records'
@@ -115,10 +129,11 @@ jobs:
           python3 .github/scripts/release-toolchains.py resolve --required
           mkdir -p toolchain-lock
           cp .github/release-toolchains.json toolchain-lock/release-toolchains.json
-          cp toolchain-records/*-packages.txt toolchain-lock/
+          cp toolchain-records/*-packages.txt toolchain-records/*-repository-metadata.sha256 toolchain-lock/
           {
             echo 'Review the image digests and installed package inventories in release-toolchain-lock.'
-            echo 'Commit release-toolchains.json as .github/release-toolchains.json to activate frozen images for publication.'
+            echo 'Publication consumes this generated lock automatically in bootstrap mode.'
+            echo 'Commit release-toolchains.json as .github/release-toolchains.json to reuse these images for later releases.'
             echo 'Retain the GHCR image digests for as long as releases that use them must remain rebuildable.'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -128,4 +143,5 @@ jobs:
           name: release-toolchain-lock
           path: toolchain-lock/
           if-no-files-found: error
+          overwrite: true
           retention-days: 90

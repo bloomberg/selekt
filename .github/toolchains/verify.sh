@@ -3,6 +3,7 @@
 set -eu
 
 test -s /opt/selekt-toolchain/packages.txt
+test -s /opt/selekt-toolchain/repository-metadata.sha256
 for tool in bash git gcc g++ make curl tar sed gpg file perl cmake diff tclsh unzip; do
   command -v "$tool" >/dev/null
 done

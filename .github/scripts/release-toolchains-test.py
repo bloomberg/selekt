@@ -126,8 +126,8 @@ class PublicationTest(unittest.TestCase):
         arm_install = arm_install.split('              # Build mimalloc', 1)[0]
         cls.installers = [matrix_install, arm_install]
 
-    def run_installer(self, script, marker_exists):
-        # Fail if a frozen release attempts to contact either package manager.
+    def run_installer(self, script, marker_exists, frozen='true'):
+        # Native builds must never contact either package manager, including bootstrap releases.
         prefix = '''
 apk() { echo 'Unexpected APK access'; exit 73; }
 dnf() { echo 'Unexpected DNF access'; exit 73; }
@@ -140,7 +140,7 @@ test() {
 '''.replace('MARKER_STATUS', '0' if marker_exists else '1')
         return subprocess.run(
             ['sh', '-ec', prefix + script], capture_output=True, text=True,
-            env={**os.environ, 'SELEKT_FROZEN_TOOLCHAIN': 'true'},
+            env={**os.environ, 'SELEKT_FROZEN_TOOLCHAIN': frozen},
         )
 
     def test_frozen_releases_never_call_live_package_managers(self):
@@ -152,6 +152,18 @@ test() {
     def test_missing_image_inventory_fails_instead_of_installing_packages(self):
         for script in self.installers:
             result = self.run_installer(script, marker_exists=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn('Unexpected', result.stdout)
+
+    def test_bootstrap_preparation_is_not_repeated_inside_native_builds(self):
+        for script in self.installers:
+            result = self.run_installer(script, marker_exists=True, frozen='false')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout, '')
+
+    def test_bootstrap_without_prepared_images_fails_before_package_access(self):
+        for script in self.installers:
+            result = self.run_installer(script, marker_exists=False, frozen='false')
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn('Unexpected', result.stdout)
 
