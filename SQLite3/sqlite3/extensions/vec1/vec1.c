@@ -7929,12 +7929,14 @@ static int vec1SetupKANNQuery(
     while( (c = idxStr[iIdxStr++])!='\0' ){
       sqlite3_value *pVal = argv[iArg++];
       if( c==VEC1_OP_LIMIT ){
-        int iVal = sqlite3_value_int(pVal);
+        i64 iVal = sqlite3_value_int64(pVal);
         if( iVal>=0 ){
           /* A non-negative LIMIT clause. If no K value was specified, use
           ** this value as K.  Or, if a K value was specified, use the
           ** minimum of K and this value.  */
-          p->K = ((p->K < 0) ? iVal : MIN(p->K, iVal));
+          /* The heap uses signed int counts. Preserve large SQL limits
+          ** without narrowing them modulo 2^32. */
+          p->K = (p->K<0 ? MIN(iVal, (i64)INT_MAX) : MIN(p->K, iVal));
         }
       }else{
         /* Filter on a meta value. The operand character is followed by
