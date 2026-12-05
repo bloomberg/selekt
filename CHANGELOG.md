@@ -1,6 +1,13 @@
 Change Log
 ==========
 
+## Version 1.7.6
+
+* OpenSSL 3.5.10.
+* Roll back all transaction state when closing an owned session.
+* Make vec1 searches see pending transaction writes.
+* Preserve scoped FFM allocations across reentrant callbacks.
+
 ## Version 1.7.5
 
 * Configure mmap on every pooled JDBC connection; allow mappings up to 64 GiB on 64-bit builds.
