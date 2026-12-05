@@ -111,7 +111,7 @@ class CommonObjectPool<K : Any, T : IPooledObject<K>>(
                 }
                 do {
                     available.await()
-                } while (idleObjects.isEmpty && count == configuration.maxTotal)
+                } while (!isClosed.get() && idleObjects.isEmpty && count == configuration.maxTotal)
             }
             null
         }?.let {

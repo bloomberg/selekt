@@ -32,15 +32,19 @@ import org.mockito.stubbing.Answer
 import java.io.IOException
 import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.locks.LockSupport
 import kotlin.concurrent.thread
 import kotlin.test.fail
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotSame
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -93,6 +97,48 @@ internal class CommonObjectPoolTest {
                 configuration.copy(maxTotal = 0),
                 other
             )
+        }
+    }
+
+    @Test
+    fun closeUnblocksUnkeyedBorrowerBeforeLoansAreReturned() = assertCloseStopsBorrower {
+        pool.borrowObject()
+    }
+
+    @Test
+    fun closeUnblocksKeyedBorrowerBeforeLoansAreReturned() = assertCloseStopsBorrower {
+        pool.borrowObject("key")
+    }
+
+    @Test
+    fun closeUnblocksStrictBorrowerBeforeLoansAreReturned() = assertCloseStopsBorrower {
+        pool.borrowObjectStrict()
+    }
+
+    @Test
+    fun closeUnblocksStrictKeyedBorrowerBeforeLoansAreReturned() = assertCloseStopsBorrower {
+        pool.borrowObjectStrict("key")
+    }
+
+    private fun assertCloseStopsBorrower(borrow: () -> PooledObject) {
+        val borrowed = List(configuration.maxTotal) { pool.borrowObject() }
+        val waiting = FutureTask(borrow)
+        val worker = thread(isDaemon = true) { waiting.run() }
+        try {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5L)
+            while (worker.state != Thread.State.WAITING && System.nanoTime() < deadline) {
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1L))
+            }
+            assertEquals(Thread.State.WAITING, worker.state, "Borrower must be waiting before pool closure.")
+
+            pool.close()
+
+            val failure = assertFailsWith<ExecutionException> { waiting.get(5L, TimeUnit.SECONDS) }
+            assertIs<IllegalStateException>(failure.cause)
+        } finally {
+            waiting.cancel(true)
+            worker.join(TimeUnit.SECONDS.toMillis(5L))
+            borrowed.forEach(pool::returnObject)
         }
     }
 
