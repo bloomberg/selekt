@@ -343,6 +343,7 @@ internal class JdbcConnection(
             throw SQLException("Cannot create savepoint while in auto-commit mode")
         }
         return runCatching {
+            ensureTransaction()
             JdbcSavepoint(withSession { setSavepoint(name) })
         }.getOrElse { e ->
             throw SQLExceptionMapper.mapException(e as? SQLException ?: SQLException(e.message, e))
@@ -415,6 +416,9 @@ internal class JdbcConnection(
 
     override fun setReadOnly(readOnly: Boolean) {
         checkClosed()
+        if (this.readOnly != readOnly && withSession { inTransaction }) {
+            throw SQLException("Cannot change read-only mode during a transaction", "25001")
+        }
         this.readOnly = readOnly
     }
 
@@ -599,18 +603,22 @@ internal class JdbcConnection(
     }
 
     internal fun ensureTransaction(sql: String) {
-        if (!autoCommit && !readOnly) {
+        if (!autoCommit) {
             ensureTransaction(isWalCheckpoint = sql.isWalCheckpoint())
         }
     }
 
     internal fun ensureTransaction(isWalCheckpoint: Boolean = false) {
-        // A checkpoint needs the primary connection, but cannot run inside a write transaction.
+        // A checkpoint needs the primary connection, but cannot run inside a transaction.
         // Leave an existing transaction intact so SQLite can reject the checkpoint without committing it.
-        if (!autoCommit && !readOnly && !isWalCheckpoint) {
+        if (!autoCommit && !isWalCheckpoint) {
             withSession {
                 if (!inTransaction) {
-                    beginImmediateTransaction()
+                    if (readOnly) {
+                        databaseSession.beginReadOnlyTransaction()
+                    } else {
+                        beginImmediateTransaction()
+                    }
                 }
             }
         }

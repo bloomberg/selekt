@@ -1033,11 +1033,12 @@ internal class JdbcConnectionTest {
     @Test
     fun ensureTransactionReadOnlyNotCalledWhenInTransaction() {
         val database = mock<SQLDatabase> {
-            whenever(it.inTransaction) doReturn true
+            whenever(it.inTransaction) doReturn false
         }
         JdbcConnection(testSharedDatabase(database), connectionURL, properties).apply {
             isReadOnly = true
             autoCommit = false
+            whenever(database.inTransaction) doReturn true
             ensureTransaction()
         }
         verify(database, never()).beginDeferredTransaction()
@@ -1564,7 +1565,7 @@ internal class JdbcConnectionTest {
     }
 
     @Test
-    fun executeQueryOnReadOnlyConnectionDoesNotBeginTransaction() {
+    fun readOnlyTransactionDoesNotBeginOnTheDatabaseWriter() {
         val database = mock<SQLDatabase> {
             whenever(it.inTransaction) doReturn false
         }
@@ -1575,110 +1576,6 @@ internal class JdbcConnectionTest {
             verify(database, never()).beginDeferredTransaction()
             verify(database, never()).beginImmediateTransaction()
             verify(database, never()).beginExclusiveTransaction()
-        }
-    }
-
-    @Test
-    fun readOnlyConnectionDoesNotBlockWalCheckpoint() {
-        val tempFile = File.createTempFile("selekt-wal-checkpoint-test-", ".db").apply(File::deleteOnExit)
-        val url = "jdbc:sqlite:${tempFile.absolutePath}?journalMode=WAL&busyTimeout=2000&poolSize=2"
-        try {
-            DriverManager.getConnection(url).use { writer ->
-                writer.createStatement().use { statement ->
-                    statement.execute("CREATE TABLE test (id INTEGER PRIMARY KEY, value TEXT)")
-                    statement.execute("INSERT INTO test (value) VALUES ('row1')")
-                    statement.execute("INSERT INTO test (value) VALUES ('row2')")
-                }
-            }
-
-            val readerConnection = DriverManager.getConnection(url).apply {
-                isReadOnly = true
-                autoCommit = false
-            }
-            val readerStatement = readerConnection.createStatement()
-            val resultSet = readerStatement.executeQuery("SELECT * FROM test")
-            assertTrue(resultSet.next(), "Should have at least one row")
-
-            DriverManager.getConnection(url).use { writer ->
-                writer.createStatement().use { statement ->
-                    statement.execute("INSERT INTO test (value) VALUES ('row3')")
-                }
-            }
-
-            val checkpointSucceeded = runCatching {
-                DriverManager.getConnection(url).use { checkpointer ->
-                    checkpointer.createStatement().use { statement ->
-                        statement.execute("PRAGMA wal_checkpoint(FULL)")
-                    }
-                    true
-                }
-            }.getOrElse {
-                false
-            }
-
-            assertTrue(checkpointSucceeded, "WAL FULL checkpoint should succeed because " +
-                "read-only connections no longer hold a deferred transaction open.")
-
-            resultSet.close()
-            readerStatement.close()
-            readerConnection.close()
-        } finally {
-            tempFile.delete()
-            File("${tempFile.absolutePath}-wal").delete()
-            File("${tempFile.absolutePath}-shm").delete()
-        }
-    }
-
-    @Test
-    fun readOnlyPreparedStatementDoesNotBlockWalCheckpoint() {
-        val tempFile = File.createTempFile("selekt-wal-ps-checkpoint-test-", ".db").apply(File::deleteOnExit)
-        val url = "jdbc:sqlite:${tempFile.absolutePath}?journalMode=WAL&busyTimeout=2000&poolSize=2"
-        try {
-            DriverManager.getConnection(url).use { setup ->
-                setup.createStatement().use { statement ->
-                    statement.execute("CREATE TABLE test (id INTEGER PRIMARY KEY, value TEXT)")
-                    statement.execute("INSERT INTO test (value) VALUES ('row1')")
-                    statement.execute("INSERT INTO test (value) VALUES ('row2')")
-                }
-            }
-
-            val readerConnection = DriverManager.getConnection(url).apply {
-                isReadOnly = true
-                autoCommit = false
-            }
-            val preparedStatement = readerConnection.prepareStatement("SELECT * FROM test WHERE id >= ?").apply {
-                setInt(1, 1)
-            }
-            val resultSet = preparedStatement.executeQuery()
-            assertTrue(resultSet.next(), "Should have at least one row")
-
-            DriverManager.getConnection(url).use { writer ->
-                writer.createStatement().use { statement ->
-                    statement.execute("INSERT INTO test (value) VALUES ('row3')")
-                }
-            }
-
-            val checkpointSucceeded = runCatching {
-                DriverManager.getConnection(url).use { checkpointer ->
-                    checkpointer.createStatement().use { statement ->
-                        statement.execute("PRAGMA wal_checkpoint(FULL)")
-                    }
-                    true
-                }
-            }.getOrElse {
-                false
-            }
-
-            assertTrue(checkpointSucceeded, "WAL FULL checkpoint should succeed because " +
-                "read-only PreparedStatement connections no longer hold a deferred transaction open.")
-
-            resultSet.close()
-            preparedStatement.close()
-            readerConnection.close()
-        } finally {
-            tempFile.delete()
-            File("${tempFile.absolutePath}-wal").delete()
-            File("${tempFile.absolutePath}-shm").delete()
         }
     }
 

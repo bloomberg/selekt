@@ -19,6 +19,7 @@ package com.bloomberg.selekt
 import com.bloomberg.selekt.pools.TieredObjectPool
 import kotlin.test.Test
 import kotlin.test.assertFailsWith
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -34,6 +35,49 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 
 internal class SQLDatabaseSessionTest {
+    @Test
+    fun `read only session retains and releases a reader without claiming the writer`() {
+        val transitions = mutableListOf<Boolean>()
+        val fixture = SessionFixture(secondary = true, transactionChanged = { transitions += it })
+        fixture.session.beginReadOnlyTransaction()
+        fixture.sqlSession.setSavepoint("nested")
+
+        fixture.session.close()
+
+        assertFalse(fixture.sqlSession.inTransaction)
+        assertTrue(transitions.isEmpty())
+        verify(fixture.pool, never()).borrowPrimaryObject()
+        verify(fixture.executor).execute("ROLLBACK")
+        verify(fixture.pool).returnObject(fixture.executor)
+    }
+
+    @Test
+    fun `failed reader begin clears state and returns the reader`() {
+        val fixture = SessionFixture(secondary = true)
+        val failure = IllegalStateException("reader begin failed")
+        whenever(fixture.executor.executeWithRetry(SQLiteTransactionMode.DEFERRED.sql)) doAnswer { throw failure }
+
+        assertSame(failure, assertFailsWith<IllegalStateException> { fixture.session.beginReadOnlyTransaction() })
+
+        assertFalse(fixture.sqlSession.inTransaction)
+        verify(fixture.pool).returnObject(fixture.executor)
+        fixture.session.close()
+        verify(fixture.pool, times(1)).returnObject(fixture.executor)
+    }
+
+    @Test
+    fun `read only single connection transaction claims the primary`() {
+        val transitions = mutableListOf<Boolean>()
+        val fixture = SessionFixture(transactionChanged = { transitions += it })
+        fixture.session.beginReadOnlyTransaction()
+
+        fixture.session.close()
+
+        assertEquals(listOf(true, false), transitions)
+        verify(fixture.pool).borrowPrimaryObject()
+        verify(fixture.pool).returnObject(fixture.executor)
+    }
+
     @Test
     fun `active state delegates to database`() {
         val sqlSession = mock<SQLSession>()
@@ -135,12 +179,20 @@ internal class SQLDatabaseSessionTest {
     }
 
     @Suppress("UseDataClass") // Each fixture owns distinct mocks and mutable session state.
-    private class SessionFixture(useNativeListeners: Boolean = false) {
-        val executor = mock<CloseableSQLExecutor>()
+    private class SessionFixture(
+        useNativeListeners: Boolean = false,
+        secondary: Boolean = false,
+        transactionChanged: (Boolean) -> Unit = {}
+    ) {
+        val executor = mock<CloseableSQLExecutor> {
+            on { isPrimary } doReturn !secondary
+        }
         val pool = mock<TieredObjectPool<String, CloseableSQLExecutor>> {
             on { borrowPrimaryObject() } doReturn executor
+            on { hasSecondaryPool } doReturn secondary
+            on { borrowSecondaryObject(any<String>()) } doReturn executor
         }
-        val sqlSession = SQLSession(pool, useNativeListeners)
+        val sqlSession = SQLSession(pool, useNativeListeners, onTransactionStateChanged = transactionChanged)
         val database = mock<SQLDatabase>()
         val session = SQLDatabaseSession(database, sqlSession)
 

@@ -132,6 +132,7 @@ internal class JdbcCheckpointTest {
                 assertEquals(42, it.getInt(1))
             }
         }
+        connection.rollback() // The SELECT above starts its own manual transaction.
         connection.prepareStatement("$CHECKPOINT; PRAGMA user_version=23").use { statement ->
             assertTrue(statement.execute())
             assertCheckpointResult(assertNotNull(statement.resultSet))
@@ -145,6 +146,7 @@ internal class JdbcCheckpointTest {
                 assertEquals(0, it.getInt(1))
             }
         }
+        connection.rollback()
     }
 
     @Test
@@ -162,6 +164,7 @@ internal class JdbcCheckpointTest {
                 assertEquals(1, it.getInt(1))
             }
         }
+        connection.rollback()
     }
 
     @Test
@@ -186,6 +189,7 @@ internal class JdbcCheckpointTest {
                 assertEquals(0, it.getInt(1))
             }
         }
+        connection.rollback()
     }
 
     private fun withManualConnection(block: (Connection) -> Unit) {

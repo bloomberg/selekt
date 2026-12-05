@@ -98,7 +98,7 @@ internal class DataSourceLifecycle {
 @Suppress("TooGenericExceptionCaught")
 class SelektDataSource internal constructor(
     private val databaseCache: SharedDatabaseCache
-) : DataSource {
+) : DataSource, AutoCloseable {
     constructor() : this(SharedDatabaseCache())
 
     companion object {
@@ -304,7 +304,7 @@ class SelektDataSource internal constructor(
         }
     }
 
-    fun close() {
+    override fun close() {
         val closedNow = lifecycle.close {
             replaceEncryptionKeySource(null)
             databaseCache.close()
@@ -423,6 +423,7 @@ class SelektDataSource internal constructor(
         val baseConfig = journalModeValue.databaseConfiguration
         return baseConfig.copy(
             maxConnectionPoolSize = poolSizeValue,
+            journalMode = journalModeValue,
             borrowWaitTimeoutMillis = borrowWaitTimeoutValue,
             busyTimeoutMillis = busyTimeoutValue,
             pageCacheSizeKiB = pageCacheSizeKiBValue,

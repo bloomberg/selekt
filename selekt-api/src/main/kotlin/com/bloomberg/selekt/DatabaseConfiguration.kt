@@ -93,7 +93,9 @@ data class DatabaseConfiguration(
      * upper bound; SQLite caps it to the native build or platform limit, including on 32-bit builds.
      * SQLCipher does not memory map encrypted database pages.
      */
-    val mmapSizeBytes: Long? = null
+    val mmapSizeBytes: Long? = null,
+    /** SQLite journal mode to apply when opening physical connections; `null` preserves SQLite's current mode. */
+    val journalMode: SQLiteJournalMode? = null
 ) {
     init {
         require(borrowWaitTimeoutMillis >= -1L) {

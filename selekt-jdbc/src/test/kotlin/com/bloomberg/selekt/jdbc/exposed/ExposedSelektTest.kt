@@ -16,6 +16,7 @@
 
 package com.bloomberg.selekt.jdbc.exposed
 
+import com.bloomberg.selekt.jdbc.driver.SelektDataSource
 import org.jetbrains.exposed.v1.core.DatabaseConfig
 import org.jetbrains.exposed.v1.core.Table
 import org.jetbrains.exposed.v1.core.eq
@@ -405,6 +406,30 @@ internal class ExposedSelektTest {
             val rows = Users.selectAll().toList()
             assertTrue(rows.isEmpty())
             assertEquals(0L, Users.selectAll().count())
+        }
+    }
+
+    @Test
+    fun ownedDataSourceRetainsReadOnlySnapshotWhileWriterCommits() {
+        SelektDataSource().use { source ->
+            source.databasePath = File(tempDir, "read-only-snapshot.db").absolutePath
+            val database = Database.connect(source)
+            transaction(database) {
+                SchemaUtils.create(Users)
+                Users.insert { it[name] = "Alice"; it[email] = null }
+            }
+            transaction(readOnly = true, db = database) {
+                assertEquals(1L, Users.selectAll().count())
+                source.connection.use { writer ->
+                    writer.createStatement().use {
+                        it.executeUpdate("INSERT INTO users(name) VALUES ('Bob')")
+                    }
+                }
+                assertEquals(1L, Users.selectAll().count())
+            }
+            transaction(readOnly = true, db = database) {
+                assertEquals(2L, Users.selectAll().count())
+            }
         }
     }
 

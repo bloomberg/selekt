@@ -47,6 +47,12 @@ class SQLDatabaseSession internal constructor(
         return database.withSession(session, block)
     }
 
+    /** Begins a deferred transaction on a pooled reader, or the primary connection for a single-connection pool. */
+    @JvmSynthetic
+    fun beginReadOnlyTransaction() {
+        execute { session.beginReadOnlyTransaction() }
+    }
+
     override fun close() {
         if (closed.compareAndSet(false, true)) {
             try {

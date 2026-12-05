@@ -91,6 +91,7 @@ internal class SQLConnection(
             sqlite.extendedResultCodes(databaseHandle, 0)
             configuration.trace?.let { sqlite.traceV2(databaseHandle, it()) }
             sqlite.busyTimeout(databaseHandle, configuration.busyTimeoutMillis)
+            configuration.journalMode?.let { sqlite.exec(databaseHandle, "PRAGMA journal_mode=${it.name}") }
             configuration.pageCacheSizeKiB?.let { sqlite.exec(databaseHandle, "PRAGMA cache_size=-$it") }
             configuration.mmapSizeBytes?.let { sqlite.exec(databaseHandle, "PRAGMA mmap_size=$it") }
             configuration.foreignKeys?.let { sqlite.exec(databaseHandle, "PRAGMA foreign_keys=${if (it) { 1 } else { 0 }}") }
