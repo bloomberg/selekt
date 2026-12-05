@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Validate and assemble the reviewed Linux release toolchain image lock."""
+"""Publish Linux release toolchain images and validate their digest lock."""
 
 import argparse
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
+import time
 
 PLATFORMS = {
     "linux-amd64": "ubi_amd64",
@@ -69,6 +71,52 @@ def assemble(records, revision):
     return validate({"version": 1, "source_revision": revision, "images": images})
 
 
+def publish(image, platform, revision, records):
+    if platform not in PLATFORMS or not REVISION.fullmatch(revision):
+        raise ValueError("A known platform and full source revision are required.")
+    repository, _, tag = image.rpartition(":")
+    if (not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", tag)
+            or not IMAGE.fullmatch(repository + "@sha256:" + "0" * 64)):
+        raise ValueError("The image must be tagged in GHCR.")
+
+    def inspect(template, reference):
+        return subprocess.run(
+            ["docker", "image", "inspect", "--format", template, reference],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    built_id = inspect("{{.Id}}", image)
+    # Retrying the same unique tag is safe if the registry accepted the layers
+    # but failed while committing the manifest. Never rebuild between attempts.
+    for attempt in range(1, 4):
+        if subprocess.run(["docker", "push", image]).returncode == 0:
+            break
+        if attempt == 3:
+            raise RuntimeError(
+                f"Push failed after {attempt} attempts for {repository}. "
+                "If GHCR reports 'denied', check this package's Manage Actions access "
+                "settings and grant the workflow repository write access; "
+                "packages: write alone does not override package access settings."
+            )
+        delay = 5 * attempt
+        print(f"::warning::Push attempt {attempt} failed for {repository}; retrying in {delay}s.",
+              file=sys.stderr)
+        time.sleep(delay)
+
+    digest = inspect("{{index .RepoDigests 0}}", image)
+    if not IMAGE.fullmatch(digest) or digest.split("@", 1)[0] != repository:
+        raise ValueError("The pushed digest does not belong to the toolchain image.")
+    subprocess.run(["docker", "pull", digest], check=True)
+    if inspect("{{.Id}}", digest) != built_id:
+        raise ValueError("The published image differs from the smoke-tested image.")
+    subprocess.run([
+        "docker", "run", "--rm", "--network", "none", digest,
+        "sh", "/opt/selekt-toolchain/verify.sh",
+    ], check=True)
+    record = {"platform": platform, "source_revision": revision, "image": digest}
+    (records / f"{platform}.json").write_text(json.dumps(record, indent=2) + "\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -79,16 +127,23 @@ def main():
     collector.add_argument("--records", type=Path, required=True)
     collector.add_argument("--revision", required=True)
     collector.add_argument("--output", type=Path, required=True)
+    publisher = commands.add_parser("publish")
+    publisher.add_argument("--image", required=True)
+    publisher.add_argument("--platform", choices=PLATFORMS, required=True)
+    publisher.add_argument("--revision", required=True)
+    publisher.add_argument("--records", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "resolve":
             for key, value in resolve(args.manifest, args.required).items():
                 print(f"{key}={value}")
-        else:
+        elif args.command == "assemble":
             lock = assemble(args.records, args.revision)
             args.output.write_text(json.dumps(lock, indent=2) + "\n")
-    except (OSError, ValueError, TypeError) as error:
-        print(f"Invalid release toolchains: {error}", file=sys.stderr)
+        else:
+            publish(args.image, args.platform, args.revision, args.records)
+    except (OSError, ValueError, TypeError, RuntimeError, subprocess.CalledProcessError) as error:
+        print(f"Release toolchain preparation failed: {error}", file=sys.stderr)
         return 1
     return 0
 
