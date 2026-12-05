@@ -1,6 +1,21 @@
 Change Log
 ==========
 
+## Version 1.7.6
+
+* OpenSSL 3.5.10.
+* Roll back all transaction state when closing an owned session.
+* Make vec1 searches see pending transaction writes.
+* Preserve scoped FFM allocations across reentrant callbacks.
+* Exercise JDBC concurrency and crash recovery.
+* Preserve encoded SQLite memory databases in connection pools.
+* Wake saturated connection-pool borrowers on close.
+* Check out the exact release revision before submodules.
+* Apply SQLite collations before vec1 top-K selection.
+* Preserve full vectors when rebuilding an existing flat index.
+* Preserve SQLite 64-bit LIMIT semantics in vec1.
+* Use standard UTF-8 for JNI SQLite strings.
+
 ## Version 1.7.5
 
 * Configure mmap on every pooled JDBC connection; allow mappings up to 64 GiB on 64-bit builds.
