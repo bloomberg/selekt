@@ -51,7 +51,7 @@ def resolve(path, required=False):
             and type(raw["version"]) is int and raw["version"] == 1 and raw["bootstrap"] is True):
         if required:
             raise ValueError("Frozen images are required; the manifest is still in bootstrap mode.")
-        print("::notice::Frozen toolchains are explicitly in bootstrap mode; using the checked package installer.", file=sys.stderr)
+        print("::notice::Toolchains are in bootstrap mode; prepare frozen images before publication.", file=sys.stderr)
         return {"enabled": "false"}
     lock = validate(raw)
     return {"enabled": "true", **{output: lock["images"][platform] for platform, output in PLATFORMS.items()}}
