@@ -367,10 +367,13 @@ jobs:
           echo "ANDROID_SDK_ROOT=$SDK_DIR_UNIX" >> $GITHUB_ENV
 
       - name: 'Checkout'
-        run: |
-          git config --global --add safe.directory /__w/selekt/selekt
-          git clone --depth 2 --recurse-submodules https://github.com/${{ github.repository }} .
-          git checkout ${{ github.sha }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          submodules: recursive
+          persist-credentials: false
+          set-safe-directory: true
 
       - name: 'Configure Git'
         if: runner.os == 'Linux'
