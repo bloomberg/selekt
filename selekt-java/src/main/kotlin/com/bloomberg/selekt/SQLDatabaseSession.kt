@@ -51,9 +51,7 @@ class SQLDatabaseSession internal constructor(
         if (closed.compareAndSet(false, true)) {
             try {
                 database.withSession(session) {
-                    if (session.inTransaction) {
-                        session.endTransaction()
-                    }
+                    session.abortTransaction()
                 }
             } finally {
                 database.release()
