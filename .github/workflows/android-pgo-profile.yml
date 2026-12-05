@@ -12,7 +12,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 60
     env:
-      ANDROID_NDK_VERSION: '27.3.13750724'
+      ANDROID_NDK_VERSION: '30.0.16248370'
       PGO_OUTPUT_DIRECTORY: ${{ github.workspace }}/build/android-pgo
       PGO_SYSTEM_IMAGE: 'system-images;android-36;google_apis;arm64-v8a'
 
@@ -35,7 +35,7 @@ jobs:
           packages: >-
             platform-tools
             emulator
-            ndk;27.3.13750724
+            ndk;30.0.16248370
             system-images;android-36;google_apis;arm64-v8a
 
       - name: 'Calculate profile cache key'

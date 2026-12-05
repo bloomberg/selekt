@@ -11,7 +11,7 @@ ANDROID_NDK_DIRECTORY=${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}
 DEVICE_DIRECTORY=/data/local/tmp/selekt-native-benchmark
 
 if [[ -z "$ANDROID_NDK_DIRECTORY" ]]; then
-  echo "ANDROID_NDK_HOME or ANDROID_NDK_ROOT must point to Android NDK 27." >&2
+  echo "ANDROID_NDK_HOME or ANDROID_NDK_ROOT must point to Android NDK 30.0.16248370." >&2
   exit 1
 fi
 if ! command -v adb >/dev/null 2>&1; then
