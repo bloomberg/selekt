@@ -4857,6 +4857,7 @@ struct Vec1Filter {
   i64 iVal;                       /* Value for integer, size in bytes for T/B */
   double fVal;                    /* Value for float type */
   u8 *pPtr;                       /* Pointer to data */
+  char *zCollation;               /* SQLite collation, if SQL filtering is needed */
 };
 
 typedef struct Vec1BucketResult Vec1BucketResult;
@@ -4876,6 +4877,8 @@ struct Vec1Query {
   int bStreaming;                 /* True for streaming query */
   int nFilter;                    /* Number of meta-value constraints */
   Vec1Filter *aFilter;            /* Array of meta-value constraints */
+  int bSqlFilter;                 /* Metadata needs SQLite collation semantics */
+  sqlite3_stmt *pSqlFilter;       /* Test a rowid before adding it to the heap */
 
   float *aVector;                 /* Vector to query NN of */
   float *aTransform;              /* Vector to query NN of */
@@ -5358,7 +5361,9 @@ static void vec1QueryFree(Vec1Query *pQuery){
     int ii;
     for(ii=0; ii<pQuery->nFilter; ii++){
       sqlite3_free(pQuery->aFilter[ii].pPtr);
+      sqlite3_free(pQuery->aFilter[ii].zCollation);
     }
+    sqlite3_finalize(pQuery->pSqlFilter);
     sqlite3_free(pQuery->heap.aRes);
     sqlite3_free(pQuery->aBucket);
     sqlite3_free(pQuery);
@@ -7174,6 +7179,44 @@ static void vec1ScanPQBlocked(
   }
 }
 
+/*
+** Non-BINARY collations belong to SQLite (including application-defined
+** collations). Evaluate those metadata predicates before selecting top-K.
+*/
+static int vec1DoSqlMetaFilters(
+  Vec1Query *pQuery,
+  const u8 *aBlob,
+  int nEntry,
+  int szRowid,
+  Vec1Buffer *pBitmask
+){
+  sqlite3_stmt *pStmt = pQuery->pSqlFilter;
+  int nByte = nEntry/8 + (nEntry%8!=0);
+  int rc;
+  int ii;
+
+  pBitmask->n = 0;
+  rc = vec1BufferGrow(pBitmask, nByte);
+  if( rc!=SQLITE_OK ) return rc;
+  if( nByte>0 ) memset(pBitmask->a, 0, nByte);
+  pBitmask->n = nByte;
+  for(ii=0; rc==SQLITE_OK && ii<nEntry; ii++){
+    const u8 *aRowid = &aBlob[VEC1_LIST_SZHDR + ii*szRowid];
+    i64 iRowid = szRowid==4 ? (i64)vec1GetU32(aRowid) : (i64)vec1GetU64(aRowid);
+    rc = sqlite3_bind_int64(pStmt, 1, iRowid);
+    if( rc==SQLITE_OK ){
+      int res = sqlite3_step(pStmt);
+      if( res==SQLITE_DONE ){
+        pBitmask->a[ii/8] |= (1 << (ii%8));
+      }else if( res!=SQLITE_ROW ){
+        rc = res;
+      }
+    }
+    vec1StmtReset(&rc, pStmt);
+  }
+  return rc;
+}
+
 static int vec1DoKANNBucket(
   Vec1Query *pQuery,
   int iBucket,
@@ -7277,15 +7320,17 @@ static int vec1DoKANNBucket(
 
     nEntry = vec1GetU32(&aBlob[4]);
     iId = sqlite3_column_int64(pScanIdx, 2);
-    if( pQuery->nFilter>0 ){
+    flags = vec1GetU32(&aBlob[0]);
+    if( flags & VEC1_LIST_64BIT ) szRowid = 8;
+    if( pQuery->pSqlFilter ){
+      rc = vec1DoSqlMetaFilters(pQuery, aBlob, nEntry, szRowid, pBitmask);
+    }else if( pQuery->nFilter>0 ){
       rc = vec1DoMetaFilters(pTab, pQuery, iId, nEntry, pMeta, pBitmask);
-      if( rc!=SQLITE_OK ) break;
     }
+    if( rc!=SQLITE_OK ) break;
 
     /* Loop through each of the PQ vectors in aBlob[] */
     VEC1_QINSTR_START(pTab, VEC1_QINSTR_PQSCAN);
-    flags = vec1GetU32(&aBlob[0]);
-    if( flags & VEC1_LIST_64BIT ) szRowid = 8;
     if( nCodebook>0 ){
       vec1ScanPQBlocked(
           pHeap, pBitmask->a, aDist, nCodebook, aBlob, nBlob, szRowid, nEntry
@@ -7689,7 +7734,7 @@ static int vec1FilterArraySize(
     nLimit = VEC1_MAX_FILTER_VALUES;
   }
 
-  for(ii=0; rc==SQLITE_OK && idxStr[ii]; ii++){
+  for(ii=0; rc==SQLITE_OK && idxStr[ii] && idxStr[ii]!='S'; ii++){
     char c = idxStr[ii];
     if( c==VEC1_OP_IN ){
       sqlite3_value *pDummy = 0;
@@ -7854,6 +7899,7 @@ static int vec1SetupKANNQuery(
   int iIdxStr = 0;
   int rc = SQLITE_OK;
   Vec1Query *p = 0;
+  const char *zCollation = strchr(idxStr, 'S');
 
   int bTransform = vec1TransformRequired(&pTab->mod);
   i64 nAlloc;
@@ -7880,6 +7926,8 @@ static int vec1SetupKANNQuery(
 
   /* Initialize default query parameters */
   p->pTab = pTab;
+  p->bSqlFilter = (zCollation!=0);
+  if( zCollation ) zCollation++;
   p->K = -1;
   p->nProbe = vec1InterpretNProbe(pTab, pTab->pTabList->nProbeArg);
   p->bStreaming = 0;
@@ -7926,7 +7974,7 @@ static int vec1SetupKANNQuery(
   /* Process remaining constraints, if any. */
   if( rc==SQLITE_OK && idxStr[iIdxStr]!='\0' ){
     char c;
-    while( (c = idxStr[iIdxStr++])!='\0' ){
+    while( (c = idxStr[iIdxStr++])!='\0' && c!='S' ){
       sqlite3_value *pVal = argv[iArg++];
       if( c==VEC1_OP_LIMIT ){
         int iVal = sqlite3_value_int(pVal);
@@ -7944,6 +7992,13 @@ static int vec1SetupKANNQuery(
         pFilter->op = c;
         pFilter->iMeta = vec1DecodeMetaIdx(&idxStr[iIdxStr]);
         iIdxStr += 2;
+        if( zCollation ){
+          int nCollation = atoi(zCollation);
+          zCollation = strchr(zCollation, ':') + 1;
+          pFilter->zCollation = vec1Dup(&rc, zCollation, nCollation);
+          if( rc!=SQLITE_OK ) break;
+          zCollation += nCollation;
+        }
         if( c==VEC1_OP_IN ){
           sqlite3_value *pInVal = 0;
           assert( pFilter->iVal==0 );
@@ -8023,13 +8078,16 @@ static int vec1BindFilterValue(sqlite3_stmt *pStmt, int iBind, Vec1Filter *p){
 
 
 /*
-** This function is called in index:"none" mode.
+** Build the complete scan for index:"none", or a metadata predicate lookup
+** for non-BINARY collations when bFilter is true. In the latter case,
+** parameter 1 is a candidate rowid instead of the query vector.
 */
-static int vec1QueryToSql(Vec1Csr *pCsr){
+static int vec1QueryToSql(Vec1Csr *pCsr, int bFilter){
   Vec1Tab *pTab = (Vec1Tab*)(pCsr->base.pVtab);
   Vec1Query *pQuery = pCsr->pQuery;
+  sqlite3_stmt **ppStmt = bFilter ? &pQuery->pSqlFilter : &pCsr->pStmt;
   int ii;
-  int iBind = 2;                 /* Parameter 1 is the query vector. */
+  int iBind = 2;                 /* Parameter 1 is the query vector or rowid. */
   int rc = SQLITE_OK;
   char *zWhere = 0;
 
@@ -8045,7 +8103,11 @@ static int vec1QueryToSql(Vec1Csr *pCsr){
       if( p->iVal==0 ){
         sqlite3_str_appendf(pWhere, "%s0", zAnd);
       }else{
-        sqlite3_str_appendf(pWhere, "%sc%d IN(", zAnd, p->iMeta);
+        sqlite3_str_appendf(pWhere, "%sc%d", zAnd, p->iMeta);
+        if( p->zCollation ){
+          sqlite3_str_appendf(pWhere, " COLLATE %Q", p->zCollation);
+        }
+        sqlite3_str_appendf(pWhere, " IN(");
         for(jj=1; jj<=p->iVal; jj++){
           if( jj>1 ) sqlite3_str_appendf(pWhere, ", ");
           sqlite3_str_appendf(pWhere, "?%d", iBind++);
@@ -8068,7 +8130,11 @@ static int vec1QueryToSql(Vec1Csr *pCsr){
           break;
       }
   
-      sqlite3_str_appendf(pWhere, "%sc%d %s", zAnd, p->iMeta, zOp);
+      sqlite3_str_appendf(pWhere, "%sc%d", zAnd, p->iMeta);
+      if( p->zCollation ){
+        sqlite3_str_appendf(pWhere, " COLLATE %Q", p->zCollation);
+      }
+      sqlite3_str_appendf(pWhere, " %s", zOp);
 
       if( bRhs ){
         sqlite3_str_appendf(pWhere, " ?%d", iBind++);
@@ -8087,37 +8153,48 @@ static int vec1QueryToSql(Vec1Csr *pCsr){
       zDistance = "vec1_cos_distance";
     }
 
-    rc = vec1PrepareSql(pTab, &pCsr->pStmt,
-        "SELECT *, %s(?, vector) AS distance "
-        "FROM %Q.'%q_base'%s%s ORDER BY distance LIMIT %lld",
-        zDistance,
-        pTab->zDb, pTab->zName, 
-        zWhere ? " WHERE " : "", zWhere,
-        pQuery->K
-    );
+    if( bFilter ){
+      rc = vec1PrepareSql(pTab, ppStmt,
+          "SELECT 1 FROM %Q.'%q_base' WHERE id=?1%s%s",
+          pTab->zDb, pTab->zName, zWhere ? " AND " : "", zWhere
+      );
+    }else{
+      rc = vec1PrepareSql(pTab, ppStmt,
+          "SELECT *, %s(?, vector) AS distance "
+          "FROM %Q.'%q_base'%s%s ORDER BY distance LIMIT %lld",
+          zDistance,
+          pTab->zDb, pTab->zName,
+          zWhere ? " WHERE " : "", zWhere,
+          pQuery->K
+      );
+    }
   }
   if( rc==SQLITE_OK ){
-    int n = pTab->cfg.nElem * sizeof_f32;
-    sqlite3_bind_blob(pCsr->pStmt, 1, pQuery->aVector, n, SQLITE_TRANSIENT);
+    if( !bFilter ){
+      int n = pTab->cfg.nElem * sizeof_f32;
+      rc = sqlite3_bind_blob(*ppStmt, 1, pQuery->aVector, n, SQLITE_TRANSIENT);
+    }
     iBind = 2;
     for(ii=0; rc==SQLITE_OK && ii<pQuery->nFilter; ii++){
       Vec1Filter *p = &pQuery->aFilter[ii];
       if( p->op==VEC1_OP_IN ){
         int jj;
         for(jj=1; jj<=p->iVal; jj++){
-          rc = vec1BindFilterValue(pCsr->pStmt, iBind++, &p[jj]);
+          rc = vec1BindFilterValue(*ppStmt, iBind++, &p[jj]);
           if( rc!=SQLITE_OK ) break;
         }
         ii += p->iVal;
       }else if( p->op!=VEC1_OP_NOTNULL ){
-        rc = vec1BindFilterValue(pCsr->pStmt, iBind++, p);
+        rc = vec1BindFilterValue(*ppStmt, iBind++, p);
       }
     }
   }
 
-  vec1QueryFree(pQuery);
-  pCsr->pQuery = 0;
-  pCsr->bSqlNNQuery = 1;
+  if( !bFilter ){
+    vec1QueryFree(pQuery);
+    pCsr->pQuery = 0;
+    pCsr->bSqlNNQuery = 1;
+  }
   sqlite3_free(zWhere);
   return rc;
 }
@@ -8183,11 +8260,14 @@ static int vec1FilterMethod(
 
     if( rc==SQLITE_OK ){
       if( (pTab->mod.hdr.flags & VEC1_MODEL_INDEX)==0 ){
-        rc = vec1QueryToSql(pCsr);
+        rc = vec1QueryToSql(pCsr, 0);
         assert( pCsr->pQuery==0 );
       }else{
         /* Queries in the writing transaction must include buffered vectors. */
         rc = vec1FinishWriter(pTab, 0);
+        if( rc==SQLITE_OK && pQuery->bSqlFilter ){
+          rc = vec1QueryToSql(pCsr, 1);
+        }
         if( rc==SQLITE_OK ){
           rc = vec1PrepareSql(pTab, &pCsr->pStmt,
               "SELECT * FROM %Q.'%q_base' WHERE id=?",
@@ -8613,8 +8693,11 @@ static int vec1BestIndexMethod(
     char *idxStr = vec1MallocZero((pIdxInfo->nConstraint*8)+1);
     int iStr = 0;
     int argvIndex = 0;
+    int bSqlFilter = 0;
+    sqlite3_str *pCollations;
 
     if( idxStr==0 ) return SQLITE_NOMEM;
+    pCollations = sqlite3_str_new(((Vec1Tab*)pVtab)->db);
     pIdxInfo->idxNum = 5;
     pIdxInfo->needToFreeIdxStr = 1;
     pIdxInfo->idxStr = idxStr;
@@ -8635,6 +8718,12 @@ static int vec1BestIndexMethod(
         for(jj=0; jj<size_of_array(aOp); jj++){
           if( p->op==aOp[jj].idxop ){
             int iMeta = (p->iColumn - 1 - VEC1_COLUMN_VECTOR);
+            const char *zCollation = sqlite3_vtab_collation(pIdxInfo, ii);
+            if( zCollation==0 ) zCollation = "BINARY";
+            sqlite3_str_appendf(pCollations, "%d:%s",
+                (int)strlen(zCollation), zCollation
+            );
+            if( sqlite3_stricmp(zCollation, "BINARY") ) bSqlFilter = 1;
             if( jj==0 && sqlite3_vtab_in(pIdxInfo, ii, -1) ){
               idxStr[iStr++] = VEC1_OP_IN;
               sqlite3_vtab_in(pIdxInfo, ii, 1);
@@ -8661,6 +8750,22 @@ static int vec1BestIndexMethod(
       idxStr[iStr++] = VEC1_OP_LIMIT;
       pIdxInfo->aConstraintUsage[iLimit].argvIndex = (++argvIndex);
       pIdxInfo->aConstraintUsage[iLimit].omit = 1;
+    }
+    {
+      int rc = sqlite3_str_errcode(pCollations);
+      char *zCollations = sqlite3_str_finish(pCollations);
+      if( rc!=SQLITE_OK ){
+        sqlite3_free(zCollations);
+        return rc;
+      }
+      if( bSqlFilter ){
+        /* S starts a length-prefixed collation suffix, in predicate order. */
+        idxStr = sqlite3_mprintf("%zS%z", idxStr, zCollations);
+        pIdxInfo->idxStr = idxStr;
+        if( idxStr==0 ) return SQLITE_NOMEM;
+      }else{
+        sqlite3_free(zCollations);
+      }
     }
   }else if( iRowid>=0 ){
     pIdxInfo->idxNum = (bDistance ? 3 : 2);
