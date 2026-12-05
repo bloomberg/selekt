@@ -8129,6 +8129,8 @@ static int vec1QueryToSql(Vec1Csr *pCsr){
 **   1: Lookup by rowid.
 **   2: K-nearest-neighbours search.
 */
+static int vec1FinishWriter(Vec1Tab*, int);
+
 static int vec1FilterMethod(
   sqlite3_vtab_cursor *cur,
   int idxNum,
@@ -8184,10 +8186,14 @@ static int vec1FilterMethod(
         rc = vec1QueryToSql(pCsr);
         assert( pCsr->pQuery==0 );
       }else{
-        rc = vec1PrepareSql(pTab, &pCsr->pStmt,
-            "SELECT * FROM %Q.'%q_base' WHERE id=?", 
-            pTab->zDb, pTab->zName
-        );
+        /* Queries in the writing transaction must include buffered vectors. */
+        rc = vec1FinishWriter(pTab, 0);
+        if( rc==SQLITE_OK ){
+          rc = vec1PrepareSql(pTab, &pCsr->pStmt,
+              "SELECT * FROM %Q.'%q_base' WHERE id=?",
+              pTab->zDb, pTab->zName
+          );
+        }
         if( rc==SQLITE_OK ){
           rc = vec1DoKANNQuery(pCsr);
           pCsr->iCurrentRes = -1;
@@ -10286,8 +10292,6 @@ static int vec1FixVectorSize(Vec1Tab *pTab, int nVec){
 
   return rc;
 }
-
-static int vec1FinishWriter(Vec1Tab*, int);
 
 /*
 ** Handle a "special" INSERT command on a vec1 table. A special INSERT takes
