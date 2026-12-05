@@ -28,6 +28,11 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      - name: 'Setup Java 25 for JDBC FFM integration tests'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: 25
       - name: 'Cache mimalloc'
         id: cache-mimalloc
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -62,4 +67,15 @@ jobs:
           sudo cp ../../include/mimalloc.h /usr/local/include/mimalloc.h
       - name: 'Integration tests'
         run: |
-          ./gradlew integrationTest
+          ./gradlew integrationTest :selekt-jdbc:integrationTestJava25 -Pselekt.jdbc.fault.profile=stress
+      - name: 'Archive JDBC fault histories and process logs'
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: jdbc-fault-histories
+          path: |
+            selekt-jdbc/build/reports/jdbc-faults
+            selekt-jdbc/build/reports/tests/integrationTest*
+            selekt-jdbc/build/test-results/integrationTest*
+          if-no-files-found: ignore
+          retention-days: 14

@@ -222,9 +222,72 @@ tasks.register("jvmFuzz") {
 
 kover {
     currentProject {
-        instrumentation {
-            disabledForTestTasks.addAll(jvmFuzzTargets.keys + java25FuzzTargets.keys)
+        sources {
+            // Custom test source sets are otherwise counted as production code in coverage reports.
+            excludedSourceSets.add("integrationTest")
         }
+        instrumentation {
+            disabledForTestTasks.addAll(
+                jvmFuzzTargets.keys + java25FuzzTargets.keys + listOf("integrationTest", "integrationTestJava25")
+            )
+        }
+    }
+}
+
+val faultIntegrationTest = sourceSets.create("integrationTest") {
+    compileClasspath += sourceSets.main.get().output
+    runtimeClasspath += sourceSets.main.get().output
+}
+configurations[faultIntegrationTest.implementationConfigurationName].extendsFrom(configurations.testImplementation.get())
+configurations[faultIntegrationTest.runtimeOnlyConfigurationName].extendsFrom(configurations.testRuntimeOnly.get())
+
+val faultJava25RuntimeClasspath = configurations.create("faultJava25RuntimeClasspath") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    extendsFrom(
+        configurations[faultIntegrationTest.implementationConfigurationName],
+        configurations[faultIntegrationTest.runtimeOnlyConfigurationName]
+    )
+    attributes {
+        attribute(Bundling.BUNDLING_ATTRIBUTE, objects.named(Bundling.EXTERNAL))
+        attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category.LIBRARY))
+        attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements.JAR))
+        attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 25)
+        attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
+    }
+}
+
+val jdbcFaultProfile = providers.gradleProperty("selekt.jdbc.fault.profile").getOrElse("smoke")
+require(jdbcFaultProfile in setOf("smoke", "stress")) { "Unsupported JDBC fault profile: $jdbcFaultProfile" }
+val jdbcFaultSeed = providers.gradleProperty("selekt.jdbc.fault.seed").getOrElse("0")
+
+listOf("integrationTest" to 11, "integrationTestJava25" to 25).forEach { (taskName, javaVersion) ->
+    tasks.register<Test>(taskName) {
+        description = "Checks JDBC concurrent histories, process-crash durability and interruption recovery on Java $javaVersion."
+        group = "verification"
+        testClassesDirs = faultIntegrationTest.output.classesDirs
+        val childClasspath = if (javaVersion == 25) {
+            faultIntegrationTest.output + sourceSets.main.get().output + faultJava25RuntimeClasspath
+        } else {
+            faultIntegrationTest.runtimeClasspath
+        }
+        classpath = childClasspath
+        javaLauncher.set(javaToolchains.launcherFor {
+            languageVersion.set(JavaLanguageVersion.of(javaVersion))
+        })
+        if (javaVersion >= 25) jvmArgs("--enable-native-access=ALL-UNNAMED")
+        doFirst {
+            systemProperty("selekt.jdbc.fault.classpath", childClasspath.asPath)
+        }
+        systemProperty("selekt.jdbc.fault.profile", jdbcFaultProfile)
+        systemProperty("selekt.jdbc.fault.seed", jdbcFaultSeed)
+        systemProperty("selekt.jdbc.fault.artifacts", layout.buildDirectory.dir("reports/jdbc-faults/java$javaVersion").get().asFile)
+        systemProperty("junit.jupiter.execution.parallel.enabled", false)
+        maxParallelForks = 1
+        outputs.upToDateWhen { false }
+        outputs.cacheIf { false }
+        shouldRunAfter("test", "testJava25")
+        if (javaVersion == 25) mustRunAfter("integrationTest")
     }
 }
 
