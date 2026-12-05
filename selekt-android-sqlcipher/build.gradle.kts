@@ -44,7 +44,7 @@ val sqlitePgoProfile = providers.gradleProperty("selekt.sqlite.pgoProfile").orEl
 android {
     compileSdk = Versions.ANDROID_SDK.version.toInt()
     namespace = "com.bloomberg.selekt.android.sqlcipher"
-    ndkVersion = "27.3.13750724"
+    ndkVersion = "30.0.16248370"
     defaultConfig {
         minSdk = 24
         @Suppress("UnstableApiUsage")
