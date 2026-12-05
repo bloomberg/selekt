@@ -112,9 +112,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     container:
       image: ${{ matrix.container }}
-      credentials:
-        username: ${{ needs.release-toolchains.outputs.enabled == 'true' && github.actor || '' }}
-        password: ${{ needs.release-toolchains.outputs.enabled == 'true' && secrets.GITHUB_TOKEN || '' }}
+      # Public pulls need an empty map, not empty username/password values.
+      credentials: >-
+        ${{ matrix.container && needs.release-toolchains.outputs.enabled == 'true'
+            && fromJSON(format('{{"username":{0},"password":{1}}}',
+                toJSON(github.actor), toJSON(secrets.GITHUB_TOKEN)))
+            || fromJSON('{}') }}
     defaults:
       run:
         shell: ${{ matrix.shell }}
