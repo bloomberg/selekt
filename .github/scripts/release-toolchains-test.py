@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / '.github/scripts/release-toolchains.py'
@@ -166,6 +167,126 @@ test() {
             result = self.run_installer(script, marker_exists=False, frozen='false')
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn('Unexpected', result.stdout)
+
+
+class PushTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.records = Path(self.directory.name)
+        self.platform = 'linux-amd64-musl'
+        self.revision = 'a' * 40
+        self.image = 'ghcr.io/example/selekt/toolchain:unique-release-tag'
+        self.digest = self.image.split(':')[0] + '@sha256:' + 'b' * 64
+        self.record = self.records / f'{self.platform}.json'
+        self.push_results = [0]
+        self.pushes = []
+        self.pulled = False
+        self.smoked = False
+        self.pull_failure = False
+        self.smoke_failure = False
+        self.published_id = 'sha256:' + 'c' * 64
+        docker = patch.object(toolchains.subprocess, 'run', side_effect=self.docker)
+        self.addCleanup(docker.stop)
+        self.run = docker.start()
+        sleep = patch.object(toolchains.time, 'sleep')
+        self.addCleanup(sleep.stop)
+        self.sleep = sleep.start()
+
+    def docker(self, command, **kwargs):
+        self.assertFalse(self.record.exists(), 'Record must wait for a verified publication')
+        if command[:2] == ['docker', 'push']:
+            self.pushes.append(command[2])
+            return subprocess.CompletedProcess(command, self.push_results.pop(0))
+        if command[:3] == ['docker', 'image', 'inspect']:
+            if command[4] == '{{index .RepoDigests 0}}':
+                output = self.digest
+            elif command[-1] == self.image:
+                output = 'sha256:' + 'c' * 64
+            else:
+                output = self.published_id
+            return subprocess.CompletedProcess(command, 0, stdout=output + '\n')
+        if command[:2] == ['docker', 'pull']:
+            self.assertEqual(command[2], self.digest)
+            if self.pull_failure:
+                raise subprocess.CalledProcessError(1, command)
+            self.pulled = True
+        elif command[:2] == ['docker', 'run']:
+            self.assertTrue(self.pulled)
+            self.assertIn(self.digest, command)
+            self.assertEqual(command[command.index('--network') + 1], 'none')
+            if self.smoke_failure:
+                raise subprocess.CalledProcessError(1, command)
+            self.smoked = True
+        else:
+            self.fail(f'Unexpected Docker command: {command}')
+        return subprocess.CompletedProcess(command, 0)
+
+    def publish(self):
+        toolchains.publish(self.image, self.platform, self.revision, self.records)
+
+    def test_first_push_success_records_only_a_pulled_and_smoke_tested_digest(self):
+        self.publish()
+        self.assertTrue(self.smoked)
+        self.assertEqual(json.loads(self.record.read_text()), {
+            'platform': self.platform, 'source_revision': self.revision, 'image': self.digest,
+        })
+        self.sleep.assert_not_called()
+        self.assertEqual(self.pushes, [self.image])
+
+    def test_invalid_publication_inputs_cannot_contact_docker(self):
+        for image, platform, revision in [
+            (self.image.rsplit(':', 1)[0], self.platform, self.revision),
+            ('docker.io/example/toolchain:tag', self.platform, self.revision),
+            (self.image, 'unsupported', self.revision),
+            (self.image, self.platform, 'main'),
+        ]:
+            with self.subTest(image=image, platform=platform, revision=revision):
+                with self.assertRaises(ValueError):
+                    toolchains.publish(image, platform, revision, self.records)
+                self.run.assert_not_called()
+
+    def test_manifest_failure_retries_the_same_image_then_verifies_it(self):
+        self.push_results = [1, 1, 0]
+        self.publish()
+        self.assertTrue(self.smoked)
+        self.assertTrue(self.record.exists())
+        self.assertEqual(self.pushes, [self.image] * 3)
+        self.assertEqual([call.args[0] for call in self.sleep.call_args_list], [5, 10])
+
+    def test_persistent_denial_is_bounded_and_cannot_produce_a_lock_record(self):
+        self.push_results = [1] * 3
+        with self.assertRaisesRegex(RuntimeError, 'Manage Actions access'):
+            self.publish()
+        self.assertEqual(self.pushes, [self.image] * 3)
+        self.assertFalse(self.pulled)
+        self.assertFalse(self.record.exists())
+
+    def test_a_digest_from_another_repository_is_rejected_before_pull(self):
+        self.digest = 'ghcr.io/other/image@sha256:' + 'b' * 64
+        with self.assertRaisesRegex(ValueError, 'does not belong'):
+            self.publish()
+        self.assertFalse(self.pulled)
+        self.assertFalse(self.record.exists())
+
+    def test_unreadable_registry_digest_cannot_produce_a_lock_record(self):
+        self.pull_failure = True
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.publish()
+        self.assertFalse(self.record.exists())
+
+    def test_published_image_must_match_the_original_build(self):
+        self.published_id = 'sha256:' + 'd' * 64
+        with self.assertRaisesRegex(ValueError, 'differs'):
+            self.publish()
+        self.assertFalse(self.smoked)
+        self.assertFalse(self.record.exists())
+
+    def test_failing_published_image_smoke_test_cannot_produce_a_lock_record(self):
+        self.smoke_failure = True
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.publish()
+        self.assertFalse(self.record.exists())
 
 
 if __name__ == '__main__':

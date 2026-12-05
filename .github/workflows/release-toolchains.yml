@@ -76,22 +76,13 @@ jobs:
         env:
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d)
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
           printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker push "$TOOLCHAIN_IMAGE"
-          export TOOLCHAIN_DIGEST
-          TOOLCHAIN_DIGEST=$(docker image inspect --format '{{index .RepoDigests 0}}' "$TOOLCHAIN_IMAGE")
-          python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          record = {
-              "platform": os.environ["PLATFORM"],
-              "source_revision": os.environ["GITHUB_SHA"],
-              "image": os.environ["TOOLCHAIN_DIGEST"],
-          }
-          Path(f"toolchain-records/{record['platform']}.json").write_text(json.dumps(record, indent=2) + "\n")
-          PY
-          docker logout ghcr.io
+          python3 .github/scripts/release-toolchains.py publish \
+            --image "$TOOLCHAIN_IMAGE" --platform "$PLATFORM" \
+            --revision "$GITHUB_SHA" --records toolchain-records
 
       - name: 'Upload digest and complete installed package inventory'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
