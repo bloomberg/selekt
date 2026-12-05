@@ -10394,10 +10394,6 @@ static int vec1SpecialInsert(
             rc = vec1FixVectorSize(pTab, mod.hdr.nElem*sizeof_f32);
           }
 
-          if( rc==SQLITE_OK && vec1ModelIsFlat(&pTab->mod) ){
-            rc = vec1FlatToNone(pTab);
-          }
-
           /* Store the new model in the %_model table. */
           if( rc==SQLITE_OK ){
             const char zStore[] = "REPLACE INTO %Q.'%q_model' VALUES(1, ?)";
@@ -10420,6 +10416,11 @@ static int vec1SpecialInsert(
           }
         }
 
+        /* Flat indexes keep the vectors in %_idx, including when the
+        ** current model is rebuilt without a replacement argument. */
+        if( rc==SQLITE_OK && vec1ModelIsFlat(&pTab->mod) ){
+          rc = vec1FlatToNone(pTab);
+        }
         if( rc==SQLITE_OK ){
           rc = vec1LoadConfig(pTab);
         }
