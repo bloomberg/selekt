@@ -26,6 +26,27 @@ jobs:
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
           .github/scripts/verify-release-commit.sh "$RELEASE_COMMIT" refs/remotes/origin/main
 
+  release-toolchains:
+    name: 'Resolve reviewed release toolchains'
+    needs: verify-release-commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      enabled: ${{ steps.toolchains.outputs.enabled }}
+      ubi_amd64: ${{ steps.toolchains.outputs.ubi_amd64 }}
+      ubi_aarch64: ${{ steps.toolchains.outputs.ubi_aarch64 }}
+      alpine_amd64: ${{ steps.toolchains.outputs.alpine_amd64 }}
+      alpine_aarch64: ${{ steps.toolchains.outputs.alpine_aarch64 }}
+    steps:
+      - name: 'Checkout release toolchain lock'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: 'Validate image digests'
+        id: toolchains
+        run: python3 .github/scripts/release-toolchains.py resolve >> "$GITHUB_OUTPUT"
+
   native-fuzzing:
     name: 'Native fuzzing release gate / Linux'
     needs: verify-release-commit
@@ -42,28 +63,31 @@ jobs:
 
   build-native-jars:
     name: 'Build Native JARs / ${{ matrix.display }}'
-    needs: verify-release-commit
+    needs: [verify-release-commit, release-toolchains]
+    permissions:
+      contents: read
+      packages: read
     strategy:
       matrix:
         include:
           - display: 'linux-amd64 (vec1+avx2)'
             os: ubuntu-latest
             platform: linux-amd64
-            container: registry.access.redhat.com/ubi8/ubi@sha256:bd097b288df365aec7bad694c87036534ce94d1a4974c943f417f757f8eb2ac4
+            container: ${{ needs.release-toolchains.outputs.enabled == 'false' && 'registry.access.redhat.com/ubi8/ubi@sha256:bd097b288df365aec7bad694c87036534ce94d1a4974c943f417f757f8eb2ac4' || needs.release-toolchains.outputs.ubi_amd64 }}
             shell: bash
             vec1_enabled: 'ON'
             vec1_x86_avx2: 'ON'
           - display: 'linux-aarch64 (vec1)'
             os: ubuntu-24.04-arm
             platform: linux-aarch64
-            container: registry.access.redhat.com/ubi8/ubi@sha256:bd097b288df365aec7bad694c87036534ce94d1a4974c943f417f757f8eb2ac4
+            container: ${{ needs.release-toolchains.outputs.enabled == 'false' && 'registry.access.redhat.com/ubi8/ubi@sha256:bd097b288df365aec7bad694c87036534ce94d1a4974c943f417f757f8eb2ac4' || needs.release-toolchains.outputs.ubi_aarch64 }}
             shell: bash
             vec1_enabled: 'ON'
             vec1_x86_avx2: 'OFF'
           - display: 'linux-amd64-musl (vec1+avx2)'
             os: ubuntu-latest
             platform: linux-amd64-musl
-            container: alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+            container: ${{ needs.release-toolchains.outputs.enabled == 'false' && 'alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc' || needs.release-toolchains.outputs.alpine_amd64 }}
             shell: sh
             vec1_enabled: 'ON'
             vec1_x86_avx2: 'ON'
@@ -86,22 +110,29 @@ jobs:
             vec1_enabled: 'ON'
             vec1_x86_avx2: 'OFF'
     runs-on: ${{ matrix.os }}
-    container: ${{ matrix.container }}
+    container:
+      image: ${{ matrix.container }}
+      credentials:
+        username: ${{ needs.release-toolchains.outputs.enabled == 'true' && github.actor || '' }}
+        password: ${{ needs.release-toolchains.outputs.enabled == 'true' && secrets.GITHUB_TOKEN || '' }}
     defaults:
       run:
         shell: ${{ matrix.shell }}
     timeout-minutes: 60
     env:
       SELEKT_LIBC: ${{ contains(matrix.platform, 'musl') && 'musl' || '' }}
+      SELEKT_FROZEN_TOOLCHAIN: ${{ needs.release-toolchains.outputs.enabled }}
 
     steps:
       - name: 'Install system packages'
         shell: sh
         run: |
-          # Release toolchains fail closed when repository metadata changes. Review the image digest,
-          # metadata checksums, and exact package versions together when intentionally updating them.
+          # Frozen images already contain the reviewed system toolchain. The package installer
+          # below is used only while release-toolchains.json explicitly enables bootstrap mode.
           if [ "${{ runner.os }}" = "Linux" ]; then
-            if command -v apk > /dev/null 2>&1; then
+            if [ "$SELEKT_FROZEN_TOOLCHAIN" = "true" ]; then
+              test -s /opt/selekt-toolchain/packages.txt
+            elif command -v apk > /dev/null 2>&1; then
               case "$(uname -m)" in
                 x86_64)
                   MAIN_INDEX_SHA256='85cc20ba8f0c7ac174d88f6db3f0b689c61109332ff8fa39f317316555a6feb5'
@@ -406,7 +437,13 @@ jobs:
 
   build-native-jar-musl-aarch64:
     name: 'Build Native JARs (linux-aarch64-musl)'
-    needs: verify-release-commit
+    needs: [verify-release-commit, release-toolchains]
+    permissions:
+      contents: read
+      packages: read
+    env:
+      SELEKT_FROZEN_TOOLCHAIN: ${{ needs.release-toolchains.outputs.enabled }}
+      SELEKT_TOOLCHAIN_IMAGE: ${{ needs.release-toolchains.outputs.enabled == 'false' && 'alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc' || needs.release-toolchains.outputs.alpine_aarch64 }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -416,43 +453,54 @@ jobs:
           fetch-depth: 2
           submodules: recursive
 
+      - name: 'Authenticate frozen toolchain pull'
+        if: needs.release-toolchains.outputs.enabled == 'true'
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
       - name: 'Build in Alpine container'
         run: |
-          # Keep this digest and the checked package-index snapshots in sync with build-native-jars.
+          # Resolve the ARM64 musl image from the same reviewed lock as the other Linux builds.
           docker run --rm \
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
             -e SELEKT_LIBC=musl \
+            -e SELEKT_FROZEN_TOOLCHAIN \
             -e SELEKT_ENABLE_VEC1=ON \
             -e SELEKT_VEC1_ENABLE_X86_AVX2=OFF \
             -e CC=gcc \
             -e CXX=g++ \
             -e LDFLAGS='-s' \
-            alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc sh -c '
+            "$SELEKT_TOOLCHAIN_IMAGE" sh -c '
               set -e
-              apk update
-              sha256sum /var/cache/apk/APKINDEX.*.tar.gz > /tmp/alpine-indexes.sha256
-              grep -q "^c9a6f6d02d08fd53bb54b179edd89eb279dd7fe693d74ed098eb503df8e14c7c  " /tmp/alpine-indexes.sha256
-              grep -q "^2978db487b00dcd4fb62608056cbc84a0d0d9bfd3ab804cab52ca56ca08f0e0a  " /tmp/alpine-indexes.sha256
-              apk add \
-                bash=5.2.26-r0 \
-                git=2.45.4-r0 \
-                gcc=13.2.1_git20240309-r1 \
-                g++=13.2.1_git20240309-r1 \
-                musl-dev=1.2.5-r4 \
-                make=4.4.1-r2 \
-                curl=8.14.1-r2 \
-                tar=1.35-r2 \
-                sed=4.9-r2 \
-                gnupg=2.4.9-r0 \
-                file=5.45-r1 \
-                perl=5.38.5-r0 \
-                linux-headers=6.6-r0 \
-                cmake=3.29.3-r0 \
-                diffutils=3.10-r0 \
-                tcl=8.6.14-r1 \
-                unzip=6.0-r14 \
-                openjdk17=17.0.16_p8-r0
+              if [ "$SELEKT_FROZEN_TOOLCHAIN" = "true" ]; then
+                test -s /opt/selekt-toolchain/packages.txt
+              else
+                apk update
+                sha256sum /var/cache/apk/APKINDEX.*.tar.gz > /tmp/alpine-indexes.sha256
+                grep -q "^c9a6f6d02d08fd53bb54b179edd89eb279dd7fe693d74ed098eb503df8e14c7c  " /tmp/alpine-indexes.sha256
+                grep -q "^2978db487b00dcd4fb62608056cbc84a0d0d9bfd3ab804cab52ca56ca08f0e0a  " /tmp/alpine-indexes.sha256
+                apk add \
+                  bash=5.2.26-r0 \
+                  git=2.45.4-r0 \
+                  gcc=13.2.1_git20240309-r1 \
+                  g++=13.2.1_git20240309-r1 \
+                  musl-dev=1.2.5-r4 \
+                  make=4.4.1-r2 \
+                  curl=8.14.1-r2 \
+                  tar=1.35-r2 \
+                  sed=4.9-r2 \
+                  gnupg=2.4.9-r0 \
+                  file=5.45-r1 \
+                  perl=5.38.5-r0 \
+                  linux-headers=6.6-r0 \
+                  cmake=3.29.3-r0 \
+                  diffutils=3.10-r0 \
+                  tcl=8.6.14-r1 \
+                  unzip=6.0-r14 \
+                  openjdk17=17.0.16_p8-r0
+              fi
 
               # Build mimalloc
               cd /tmp
