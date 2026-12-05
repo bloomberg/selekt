@@ -1578,6 +1578,13 @@ internal object Vec1SecurityProbeMain {
     }
 
     private fun rejectNonFinitePersistedVector(sqlite: IExternalSQLite, db: Long) {
+        // Training may fall back to flat storage, where rebuild restores %_base from %_idx.
+        // Install a deterministic PQ model so rebuild must validate the authoritative base vectors.
+        val model = ByteBuffer.allocate(24 + 8 * VEC1_PQ_CODEBOOK_SIZE * SIZEOF_F32)
+            .order(ByteOrder.BIG_ENDIAN)
+            .putInt(4).putInt(VEC1_MODEL_INDEX).putInt(8).putInt(1).putInt(0).putInt(VEC1_DISTANCE_L2)
+            .array()
+        executeBlob(sqlite, db, "INSERT INTO t(cmd,arg) VALUES('rebuild',?)", model)
         executeBlob(
             sqlite,
             db,
