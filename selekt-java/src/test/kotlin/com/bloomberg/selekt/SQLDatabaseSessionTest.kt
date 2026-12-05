@@ -16,11 +16,21 @@
 
 package com.bloomberg.selekt
 
+import com.bloomberg.selekt.pools.TieredObjectPool
 import kotlin.test.Test
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.eq
+import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 
 internal class SQLDatabaseSessionTest {
@@ -35,5 +45,109 @@ internal class SQLDatabaseSessionTest {
         assertFalse(session.isActiveOnCurrentThread)
         whenever(database.isSessionActive(sqlSession)) doReturn true
         assertTrue(session.isActiveOnCurrentThread)
+    }
+
+    @Test
+    fun `close rolls back every nested transaction and returns the writer`() {
+        val fixture = SessionFixture()
+        fixture.sqlSession.beginImmediateTransaction()
+        fixture.sqlSession.beginImmediateTransaction()
+        fixture.sqlSession.beginImmediateTransaction()
+
+        fixture.session.close()
+
+        assertFalse(fixture.sqlSession.inTransaction)
+        verify(fixture.executor).execute("ROLLBACK")
+        verify(fixture.pool).returnObject(fixture.executor)
+        verify(fixture.database).release()
+    }
+
+    @Test
+    fun `close rolls back an outer transaction marked successful`() {
+        val fixture = SessionFixture()
+        fixture.sqlSession.beginImmediateTransaction()
+        fixture.sqlSession.setTransactionSuccessful()
+
+        fixture.session.close()
+
+        assertFalse(fixture.sqlSession.inTransaction)
+        verify(fixture.executor).execute("ROLLBACK")
+        verify(fixture.executor, never()).executeWithRetry("END")
+        verify(fixture.pool).returnObject(fixture.executor)
+    }
+
+    @Test
+    fun `close without a transaction is idempotent and never borrows a connection`() {
+        val fixture = SessionFixture()
+
+        fixture.session.close()
+        fixture.session.close()
+
+        verify(fixture.pool, never()).borrowPrimaryObject()
+        verify(fixture.database).release()
+        assertFailsWith<IllegalStateException> { fixture.session.execute { } }
+    }
+
+    @Test
+    fun `repeated close rolls back and releases only once`() {
+        val fixture = SessionFixture()
+        fixture.sqlSession.beginImmediateTransaction()
+
+        fixture.session.close()
+        fixture.session.close()
+
+        verify(fixture.executor).execute("ROLLBACK")
+        verify(fixture.pool).returnObject(fixture.executor)
+        verify(fixture.database).release()
+    }
+
+    @Test
+    fun `listener cleanup failure still clears transaction and releases the writer and database`() {
+        val fixture = SessionFixture(useNativeListeners = true)
+        fixture.sqlSession.beginImmediateTransactionWithListener(mock())
+        val failure = IllegalStateException("listener cleanup failed")
+        whenever(fixture.executor.setTransactionListener(isNull())) doAnswer { throw failure }
+
+        assertSame(failure, assertFailsWith<IllegalStateException> { fixture.session.close() })
+
+        assertFalse(fixture.sqlSession.inTransaction)
+        verify(fixture.executor).execute("ROLLBACK")
+        verify(fixture.pool).returnObject(fixture.executor)
+        verify(fixture.database).release()
+        fixture.session.close()
+        verify(fixture.database, times(1)).release()
+    }
+
+    @Test
+    fun `failed writer return discards it after clearing native listeners`() {
+        val fixture = SessionFixture(useNativeListeners = true)
+        fixture.sqlSession.beginImmediateTransactionWithListener(mock())
+        val failure = IllegalStateException("writer rollback failed")
+        whenever(fixture.executor.onReturned()) doAnswer { throw failure }
+
+        assertSame(failure, assertFailsWith<IllegalStateException> { fixture.session.close() })
+
+        assertFalse(fixture.sqlSession.inTransaction)
+        verify(fixture.executor).setTransactionListener(null)
+        verify(fixture.pool).discardObject(fixture.executor)
+        verify(fixture.pool, never()).returnObject(fixture.executor)
+        verify(fixture.database).release()
+    }
+
+    @Suppress("UseDataClass") // Each fixture owns distinct mocks and mutable session state.
+    private class SessionFixture(useNativeListeners: Boolean = false) {
+        val executor = mock<CloseableSQLExecutor>()
+        val pool = mock<TieredObjectPool<String, CloseableSQLExecutor>> {
+            on { borrowPrimaryObject() } doReturn executor
+        }
+        val sqlSession = SQLSession(pool, useNativeListeners)
+        val database = mock<SQLDatabase>()
+        val session = SQLDatabaseSession(database, sqlSession)
+
+        init {
+            whenever(database.withSession(eq(sqlSession), any<SQLDatabase.() -> Unit>())) doAnswer {
+                it.getArgument<SQLDatabase.() -> Unit>(1).invoke(database)
+            }
+        }
     }
 }

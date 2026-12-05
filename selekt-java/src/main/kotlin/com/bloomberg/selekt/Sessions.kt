@@ -266,6 +266,13 @@ internal class SQLSession(
     override val inTransaction: Boolean
         get() = state.inOuterTransaction
 
+    /** Disposes the entire transaction, including every savepoint, without committing successful work. */
+    fun abortTransaction() {
+        if (inTransaction) {
+            internalEnd(successful = false)
+        }
+    }
+
     override fun setTransactionSuccessful() {
         checkInTransaction()
         val autoSavepointIndex = state.savepointStack.indexOfLast(SavepointInfo::automatic)
@@ -435,9 +442,9 @@ internal class SQLSession(
         state.transactionSql = sql
     }
 
-    private fun internalEnd(permits: Int = 1) {
+    private fun internalEnd(permits: Int = 1, successful: Boolean = state.outerSuccessful) {
         try {
-            if (state.outerSuccessful) {
+            if (successful) {
                 commit()
             } else {
                 rollbackQuietly()
