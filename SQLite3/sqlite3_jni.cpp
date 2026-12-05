@@ -47,9 +47,6 @@ namespace {
     // while HotSpot's UTF-8 decoder is faster above it. Keep x86-64 equally
     // bounded until its platform-specific crossover is measured. See benchmarks_jdbc.md.
     constexpr jsize DIRECT_ASCII_COLUMN_MAX_LENGTH = 64;
-    // Avoid the UTF-8 length query for the common short-string case. Longer
-    // buffers are searched in bounded SIMD chunks below.
-    constexpr jsize VECTORIZED_NUL_SCAN_MIN_LENGTH = 64;
     // The packed JNI buffer starts with one length/status byte per column, followed by ASCII payloads.
     // Limiting each call to 16 columns keeps pointer metadata on the stack and bounds the critical section.
     constexpr jsize MAX_PACKED_TEXT_COLUMNS = 16;
@@ -160,51 +157,6 @@ namespace {
         return true;
     }
 
-    bool containsModifiedUtf8Nul(const unsigned char* bytes, std::size_t length) noexcept {
-        std::size_t index = 0;
-#if defined(__aarch64__)
-        const auto first = vdupq_n_u8(0xc0);
-        const auto second = vdupq_n_u8(0x80);
-        for (; length - index > 16; index += 16) {
-            const auto current = vld1q_u8(bytes + index);
-            const auto next = vld1q_u8(bytes + index + 1);
-            const auto match = vandq_u8(vceqq_u8(current, first), vceqq_u8(next, second));
-            if (vmaxvq_u8(match) != 0) {
-                return true;
-            }
-        }
-#elif defined(__x86_64__) || defined(_M_X64)
-        const auto first = _mm_set1_epi8(static_cast<char>(0xc0));
-        const auto second = _mm_set1_epi8(static_cast<char>(0x80));
-        for (; length - index > 16; index += 16) {
-            __m128i current;
-            __m128i next;
-            std::memcpy(&current, bytes + index, sizeof(current));
-            std::memcpy(&next, bytes + index + 1, sizeof(next));
-            const auto match = _mm_and_si128(_mm_cmpeq_epi8(current, first), _mm_cmpeq_epi8(next, second));
-            if (_mm_movemask_epi8(match) != 0) {
-                return true;
-            }
-        }
-#endif
-        for (; index + 1 < length; ++index) {
-            if (bytes[index] == 0xc0 && bytes[index + 1] == 0x80) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    bool containsModifiedUtf8Nul(const char* value) noexcept {
-        auto const* bytes = reinterpret_cast<const unsigned char*>(value);
-        for (auto const* current = bytes; *current != 0; ++current) {
-            if (*current == 0xc0 && current[1] == 0x80) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     void* pointerFromJLong(jlong value) noexcept {
         auto const address = static_cast<std::uintptr_t>(value);
         static_assert(sizeof(address) == sizeof(void*));
@@ -293,30 +245,63 @@ void throwOutOfMemoryError(JNIEnv* env, const char* message) {
     }
 }
 
-const char* getNativeCString(JNIEnv* env, jstring value) {
-    auto const* characters = env->GetStringUTFChars(value, nullptr);
+using NativeCString = std::unique_ptr<char, decltype(&sqlite3_free)>;
+
+NativeCString getNativeCString(JNIEnv* env, jstring value) {
+    const auto release = [env, value](const jchar* characters) {
+        env->ReleaseStringChars(value, characters);
+    };
+    std::unique_ptr<const jchar, decltype(release)> characters(env->GetStringChars(value, nullptr), release);
     if (characters == nullptr) {
         if (!env->ExceptionCheck()) {
-            throwOutOfMemoryError(env, "GetStringUTFChars");
+            throwOutOfMemoryError(env, "GetStringChars");
         }
-        return nullptr;
+        return {nullptr, sqlite3_free};
     }
 
-    // JNI modified UTF-8 encodes Java U+0000 as C0 80. Short buffers are
-    // scanned directly; long buffers use JNI's modified UTF-8 length to make bounded
-    // SIMD loads safe without reading beyond the JNI allocation.
-    if (const auto hasNul = env->GetStringLength(value) < VECTORIZED_NUL_SCAN_MIN_LENGTH
-            ? containsModifiedUtf8Nul(characters)
-            : containsModifiedUtf8Nul(
-                reinterpret_cast<const unsigned char*>(characters),
-                static_cast<std::size_t>(env->GetStringUTFLength(value))
-            );
-        hasNul) {
-        env->ReleaseStringUTFChars(value, characters);
-        throwIllegalArgumentException(env, "Native C strings must not contain NUL.");
-        return nullptr;
+    auto const length = env->GetStringLength(value);
+    // Three bytes per UTF-16 code unit also bounds supplementary characters,
+    // whose surrogate pairs use four bytes in standard UTF-8 (six in JNI UTF-8).
+    auto const capacity = 3 * static_cast<sqlite3_uint64>(length) + 1;
+    NativeCString bytes(static_cast<char*>(sqlite3_malloc64(capacity)), sqlite3_free);
+    if (bytes == nullptr) {
+        throwOutOfMemoryError(env, "sqlite3_malloc64");
+        return bytes;
     }
-    return characters;
+    auto* destination = bytes.get();
+    for (jsize index = 0; index < length; ++index) {
+        auto character = static_cast<std::uint32_t>(characters.get()[index]);
+        if (character == 0) {
+            throwIllegalArgumentException(env, "Native C strings must not contain NUL.");
+            return {nullptr, sqlite3_free};
+        }
+        if (character >= 0xd800 && character <= 0xdfff) {
+            if (character <= 0xdbff && index + 1 < length
+                && characters.get()[index + 1] >= 0xdc00 && characters.get()[index + 1] <= 0xdfff) {
+                character = 0x10000 + ((character - 0xd800) << 10) + (characters.get()[++index] - 0xdc00);
+            } else {
+                // Match String.toByteArray(UTF_8), including bindText's malformed-input convention.
+                character = '?';
+            }
+        }
+        if (character < 0x80) {
+            *destination++ = static_cast<char>(character);
+        } else if (character < 0x800) {
+            *destination++ = static_cast<char>(0xc0 | (character >> 6));
+            *destination++ = static_cast<char>(0x80 | (character & 0x3f));
+        } else if (character < 0x10000) {
+            *destination++ = static_cast<char>(0xe0 | (character >> 12));
+            *destination++ = static_cast<char>(0x80 | ((character >> 6) & 0x3f));
+            *destination++ = static_cast<char>(0x80 | (character & 0x3f));
+        } else {
+            *destination++ = static_cast<char>(0xf0 | (character >> 18));
+            *destination++ = static_cast<char>(0x80 | ((character >> 12) & 0x3f));
+            *destination++ = static_cast<char>(0x80 | ((character >> 6) & 0x3f));
+            *destination++ = static_cast<char>(0x80 | (character & 0x3f));
+        }
+    }
+    *destination = '\0';
+    return bytes;
 }
 
 static inline bool updateHolder(JNIEnv* env, jlongArray array, int offset, jlong value) {
@@ -725,8 +710,7 @@ Java_com_bloomberg_selekt_ExternalSQLite_bindParameterIndex(
     if (name == nullptr) {
         return 0;
     }
-    auto result = sqlite3_bind_parameter_index(statement, name);
-    env->ReleaseStringUTFChars(jname, name);
+    auto result = sqlite3_bind_parameter_index(statement, name.get());
     return result;
 }
 
@@ -875,27 +859,21 @@ Java_com_bloomberg_selekt_ExternalSQLite_blobOpen(
     }
     auto table = getNativeCString(env, jtable);
     if (table == nullptr) {
-        env->ReleaseStringUTFChars(jname, name);
         return SQLITE_NOMEM;
     }
     auto column = getNativeCString(env, jcolumn);
     if (column == nullptr) {
-        env->ReleaseStringUTFChars(jname, name);
-        env->ReleaseStringUTFChars(jtable, table);
         return SQLITE_NOMEM;
     }
     auto result = sqlite3_blob_open(
         reinterpret_cast<sqlite3*>(jdb),
-        name,
-        table,
-        column,
+        name.get(),
+        table.get(),
+        column.get(),
         jrow,
         jflags,
         &blob
     );
-    env->ReleaseStringUTFChars(jname, name);
-    env->ReleaseStringUTFChars(jtable, table);
-    env->ReleaseStringUTFChars(jcolumn, column);
     if (result == SQLITE_OK) {
         if (!updateHolder(env, jholder, 0, reinterpret_cast<jlong>(blob))) {
             sqlite3_blob_close(blob);
@@ -1749,8 +1727,7 @@ Java_com_bloomberg_selekt_ExternalSQLite_sessionCreate(
         return SQLITE_NOMEM;
     }
     sqlite3_session* session = nullptr;
-    auto const result = sqlite3session_create(reinterpret_cast<sqlite3*>(jdb), databaseName, &session);
-    env->ReleaseStringUTFChars(jdatabaseName, databaseName);
+    auto const result = sqlite3session_create(reinterpret_cast<sqlite3*>(jdb), databaseName.get(), &session);
     if (result == SQLITE_OK) {
         if (!updateHolder(env, jholder, 0, reinterpret_cast<jlong>(session))) {
             sqlite3session_delete(session);
@@ -1782,8 +1759,7 @@ Java_com_bloomberg_selekt_ExternalSQLite_sessionAttach(
     if (table == nullptr) {
         return SQLITE_NOMEM;
     }
-    auto const result = sqlite3session_attach(reinterpret_cast<sqlite3_session*>(jsession), table);
-    env->ReleaseStringUTFChars(jtable, table);
+    auto const result = sqlite3session_attach(reinterpret_cast<sqlite3_session*>(jsession), table.get());
     return result;
 }
 
@@ -1883,8 +1859,7 @@ Java_com_bloomberg_selekt_ExternalSQLite_databaseReadOnly(
     if (name == nullptr) {
         return -1;
     }
-    auto result = sqlite3_db_readonly(reinterpret_cast<sqlite3*>(jdb), name);
-    env->ReleaseStringUTFChars(jname, name);
+    auto result = sqlite3_db_readonly(reinterpret_cast<sqlite3*>(jdb), name.get());
     return result;
 }
 
@@ -1971,8 +1946,7 @@ Java_com_bloomberg_selekt_ExternalSQLite_exec(
     if (query == nullptr) {
         return SQLITE_NOMEM;
     }
-    auto result = sqlite3_exec(reinterpret_cast<sqlite3*>(jdb), query, nullptr, nullptr, nullptr);
-    env->ReleaseStringUTFChars(jquery, query);
+    auto result = sqlite3_exec(reinterpret_cast<sqlite3*>(jdb), query.get(), nullptr, nullptr, nullptr);
     return result;
 }
 
@@ -2137,8 +2111,7 @@ Java_com_bloomberg_selekt_ExternalSQLite_openV2(
     if (filename == nullptr) {
         return SQLITE_NOMEM;
     }
-    auto result = sqlite3_open_v2(filename, &db, jflags, nullptr);
-    env->ReleaseStringUTFChars(jfilename, filename);
+    auto result = sqlite3_open_v2(filename.get(), &db, jflags, nullptr);
     if (result == SQLITE_OK) {
         if (!updateHolder(env, dbHolder, 0, reinterpret_cast<jlong>(db))) {
             sqlite3_close_v2(db);
@@ -2166,8 +2139,7 @@ Java_com_bloomberg_selekt_ExternalSQLite_prepareV2(
     if (sql == nullptr) {
         return SQLITE_NOMEM;
     }
-    auto result = sqlite3_prepare_v2(reinterpret_cast<sqlite3*>(jdb), sql, env->GetStringUTFLength(jsql), &statement, nullptr);
-    env->ReleaseStringUTFChars(jsql, sql);
+    auto result = sqlite3_prepare_v2(reinterpret_cast<sqlite3*>(jdb), sql.get(), -1, &statement, nullptr);
     if (result == SQLITE_OK) {
         if (!updateHolder(env, statementHolder, 0, reinterpret_cast<jlong>(statement))) {
             sqlite3_finalize(statement);
@@ -2981,12 +2953,11 @@ Java_com_bloomberg_selekt_ExternalSQLite_walCheckpointV2(
     }
     auto result = sqlite3_wal_checkpoint_v2(
         reinterpret_cast<sqlite3*>(jdb),
-        name,
+        name.get(),
         mode,
         nullptr,
         nullptr
     );
-    env->ReleaseStringUTFChars(jname, name);
     return result;
 }
 
