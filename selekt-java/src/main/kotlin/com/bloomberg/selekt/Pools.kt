@@ -32,6 +32,8 @@ import javax.annotation.concurrent.ThreadSafe
 import kotlin.concurrent.withLock
 
 private const val KEEP_ALIVE_MULTIPLIER = 1.5
+private const val URI_ESCAPE_LENGTH = 3
+private const val URI_HEX_RADIX = 16
 
 private val sharedExecutor = ScheduledThreadPoolExecutor(1) {
     Thread(it).apply {
@@ -93,20 +95,44 @@ internal fun DatabaseConfiguration.toPoolConfiguration(path: String): PoolConfig
 internal fun String.isInMemoryDatabase(): Boolean = if (this == ":memory:") {
     true
 } else if (startsWith("file:")) {
-    val uriPath = substringBefore('?')
-    val parameters = substringAfter('?', "")
-        .split('&')
+    val uri = substringBefore('#')
+    val uriPath = uri.substringBefore('?').removePrefix("file:").decodeSQLiteUriComponent()
+    val memoryMode = uri.substringAfter('?', "")
+        .splitToSequence('&')
         .mapNotNull { parameter ->
             val separator = parameter.indexOf('=')
             if (separator > 0) {
-                parameter.substring(0, separator) to parameter.substring(separator + 1)
+                parameter.substring(0, separator).decodeSQLiteUriComponent() to
+                    parameter.substring(separator + 1).decodeSQLiteUriComponent()
             } else {
                 null
             }
-        }.toMap()
-    uriPath == "file::memory:" || parameters["mode"] == "memory"
+        }.lastOrNull { it.first == "mode" }?.second == "memory"
+    uriPath == ":memory:" || memoryMode
 } else {
     false
+}
+
+private fun String.decodeSQLiteUriComponent(): String {
+    // SQLite decodes escaped octets once, preserves literal '+', and truncates each component at %00.
+    val encoded = this
+    return buildString(length) {
+        var index = 0
+        while (index < encoded.length) {
+            val high = encoded.getOrNull(index + 1)?.digitToIntOrNull(URI_HEX_RADIX)
+            val low = encoded.getOrNull(index + 2)?.digitToIntOrNull(URI_HEX_RADIX)
+            val character = if (encoded[index] == '%' && high != null && low != null) {
+                index += URI_ESCAPE_LENGTH
+                (high * URI_HEX_RADIX + low).toChar()
+            } else {
+                encoded[index++]
+            }
+            if (character == '\u0000') {
+                break
+            }
+            append(character)
+        }
+    }
 }
 
 @ThreadSafe
