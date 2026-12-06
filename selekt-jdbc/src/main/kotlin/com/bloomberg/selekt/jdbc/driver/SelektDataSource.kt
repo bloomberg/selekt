@@ -251,7 +251,7 @@ class SelektDataSource internal constructor(
                 val database = getOrCreateDatabase(connectionURL, mergedProperties, encryptionKeyBytes, keyHash)
                 runCatching {
                     JdbcConnection(database, connectionURL, mergedProperties).also {
-                        warnAboutUnknownUrlProperties(it, connectionURL, listOf(
+                        warnAboutUnknownProperties(it, connectionURL, listOf(
                             PROPERTY_POOL_SIZE, PROPERTY_BORROW_WAIT_TIMEOUT, PROPERTY_BUSY_TIMEOUT,
                             PROPERTY_PAGE_CACHE_SIZE_KIB, PROPERTY_MMAP_SIZE_BYTES, PROPERTY_CURSOR_WINDOW_SIZE,
                             PROPERTY_CURSOR_WINDOW_BYTE_SIZE, PROPERTY_JOURNAL_MODE, PROPERTY_FOREIGN_KEYS
