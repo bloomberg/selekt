@@ -42,7 +42,7 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import javax.annotation.concurrent.NotThreadSafe
+import kotlin.concurrent.withLock
 
 private val emptyIntArray = IntArray(0)
 
@@ -262,9 +262,10 @@ internal open class JdbcStatementState(
 }
 
 /**
+ * Operations share the owning connection's lock. Cancellation remains callable during execution.
+ *
  * @since 0.28.0
  */
-@NotThreadSafe
 @Suppress("TooGenericExceptionCaught")
 open class JdbcStatement internal constructor(
     internal val connection: JdbcConnection,
@@ -294,6 +295,8 @@ open class JdbcStatement internal constructor(
         )
     }
 
+    internal val operationLock get() = connection.operationLock
+
     @Volatile
     private var closed = false
     private var currentResultSet: ResultSet? = null
@@ -304,14 +307,14 @@ open class JdbcStatement internal constructor(
         }
 
     val escapeProcessing: Boolean
-        get() {
+        get() = operationLock.withLock {
             checkClosed()
-            return statementState.escapeProcessing
+            statementState.escapeProcessing
         }
 
     protected fun sharedStatementState(): Any = statementState
 
-    override fun executeQuery(sql: String): ResultSet {
+    override fun executeQuery(sql: String): ResultSet = operationLock.withLock {
         checkClosed()
         try {
             closeCurrentResultSet()
@@ -322,7 +325,7 @@ open class JdbcStatement internal constructor(
                 deactivateCancellationSignal()
                 throw it.translateCancellation()
             }
-            return trackResultSet(
+            return@withLock trackResultSet(
                 JdbcResultSet(
                     cursor,
                     this,
@@ -336,10 +339,10 @@ open class JdbcStatement internal constructor(
         }
     }
 
-    override fun executeUpdate(sql: String): Int {
+    override fun executeUpdate(sql: String): Int = operationLock.withLock {
         checkClosed()
         connection.checkWritable()
-        return try {
+        return@withLock try {
             closeCurrentResultSet()
             val signal = activateCancellationSignal()
             try {
@@ -358,7 +361,7 @@ open class JdbcStatement internal constructor(
         }
     }
 
-    override fun execute(sql: String): Boolean {
+    override fun execute(sql: String): Boolean = operationLock.withLock {
         checkClosed()
         closeCurrentResultSet()
         val signal = activateCancellationSignal()
@@ -367,7 +370,7 @@ open class JdbcStatement internal constructor(
             val isReadOnly = connection.withSession {
                 database.compileStatement(sql).use { it.isReadOnly }
             }
-            return if (isReadOnly || sql.isWalCheckpoint()) {
+            return@withLock if (isReadOnly || sql.isWalCheckpoint()) {
                 executeQueryInternal(sql, signal)
                 signalHandedOff = true
                 true
@@ -525,7 +528,7 @@ open class JdbcStatement internal constructor(
         }
     }
 
-    override fun close() {
+    override fun close(): Unit = operationLock.withLock {
         closeOnce()
     }
 
@@ -540,18 +543,18 @@ open class JdbcStatement internal constructor(
 
     override fun isClosed(): Boolean = closed
 
-    override fun getResultSet(): ResultSet? = currentResultSet
+    override fun getResultSet(): ResultSet? = operationLock.withLock { currentResultSet }
 
-    override fun getUpdateCount(): Int {
+    override fun getUpdateCount(): Int = operationLock.withLock {
         checkClosed()
-        return statementState.updateCount
+        return@withLock statementState.updateCount
     }
 
-    override fun getMoreResults(): Boolean {
+    override fun getMoreResults(): Boolean = operationLock.withLock {
         checkClosed()
         currentResultSet?.close()
         statementState.updateCount = -1
-        return false
+        return@withLock false
     }
 
     override fun getMoreResults(current: Int): Boolean = getMoreResults()
@@ -564,12 +567,12 @@ open class JdbcStatement internal constructor(
 
     override fun setCursorName(name: String?) = throw SQLFeatureNotSupportedException("Named cursors not supported")
 
-    override fun setEscapeProcessing(enable: Boolean) {
+    override fun setEscapeProcessing(enable: Boolean): Unit = operationLock.withLock {
         checkClosed()
         statementState.escapeProcessing = enable
     }
 
-    override fun setQueryTimeout(seconds: Int) {
+    override fun setQueryTimeout(seconds: Int): Unit = operationLock.withLock {
         checkClosed()
         if (seconds < 0) {
             throw SQLException("Query timeout must be non-negative")
@@ -577,9 +580,9 @@ open class JdbcStatement internal constructor(
         statementState.queryTimeout = seconds
     }
 
-    override fun getQueryTimeout(): Int {
+    override fun getQueryTimeout(): Int = operationLock.withLock {
         checkClosed()
-        return statementState.queryTimeout
+        return@withLock statementState.queryTimeout
     }
 
     override fun cancel() {
@@ -614,7 +617,7 @@ open class JdbcStatement internal constructor(
         else -> this
     }
 
-    override fun setFetchDirection(direction: Int) {
+    override fun setFetchDirection(direction: Int): Unit = operationLock.withLock {
         if (direction != ResultSet.FETCH_FORWARD) {
             throw SQLFeatureNotSupportedException("Only FETCH_FORWARD is supported")
         }
@@ -622,7 +625,7 @@ open class JdbcStatement internal constructor(
 
     override fun getFetchDirection(): Int = ResultSet.FETCH_FORWARD
 
-    override fun setFetchSize(rows: Int) {
+    override fun setFetchSize(rows: Int): Unit = operationLock.withLock {
         checkClosed()
         if (rows < 0) {
             throw SQLException("Fetch size must be non-negative")
@@ -630,12 +633,12 @@ open class JdbcStatement internal constructor(
         statementState.fetchSize = rows
     }
 
-    override fun getFetchSize(): Int {
+    override fun getFetchSize(): Int = operationLock.withLock {
         checkClosed()
-        return statementState.fetchSize
+        return@withLock statementState.fetchSize
     }
 
-    override fun setMaxRows(max: Int) {
+    override fun setMaxRows(max: Int): Unit = operationLock.withLock {
         checkClosed()
         if (max < 0) {
             throw SQLException("Max rows must be non-negative")
@@ -643,12 +646,12 @@ open class JdbcStatement internal constructor(
         statementState.maxRows = max
     }
 
-    override fun getMaxRows(): Int {
+    override fun getMaxRows(): Int = operationLock.withLock {
         checkClosed()
-        return statementState.maxRows
+        return@withLock statementState.maxRows
     }
 
-    override fun setMaxFieldSize(max: Int) {
+    override fun setMaxFieldSize(max: Int): Unit = operationLock.withLock {
         if (max < 0) {
             throw SQLException("Max field size must be non-negative")
         }
@@ -656,18 +659,18 @@ open class JdbcStatement internal constructor(
         statementState.maxFieldSize = max
     }
 
-    override fun getMaxFieldSize(): Int {
+    override fun getMaxFieldSize(): Int = operationLock.withLock {
         checkClosed()
-        return statementState.maxFieldSize
+        return@withLock statementState.maxFieldSize
     }
 
-    override fun getResultSetConcurrency(): Int = statementState.resultSetConcurrency
+    override fun getResultSetConcurrency(): Int = operationLock.withLock { statementState.resultSetConcurrency }
 
-    override fun getResultSetType(): Int = statementState.resultSetType
+    override fun getResultSetType(): Int = operationLock.withLock { statementState.resultSetType }
 
-    override fun getResultSetHoldability(): Int = statementState.resultSetHoldability
+    override fun getResultSetHoldability(): Int = operationLock.withLock { statementState.resultSetHoldability }
 
-    override fun addBatch(sql: String) {
+    override fun addBatch(sql: String): Unit = operationLock.withLock {
         checkClosed()
         if (sql.isBlank()) {
             throw SQLException("SQL statement cannot be empty")
@@ -678,15 +681,15 @@ open class JdbcStatement internal constructor(
         statements.add(sql)
     }
 
-    override fun clearBatch() {
+    override fun clearBatch(): Unit = operationLock.withLock {
         checkClosed()
         statementState.batchedSqlStatements?.clear()
     }
 
-    override fun executeBatch(): IntArray {
+    override fun executeBatch(): IntArray = operationLock.withLock {
         checkClosed()
         closeCurrentResultSet()
-        return if (statementState.batchedSqlStatements.isNullOrEmpty()) {
+        return@withLock if (statementState.batchedSqlStatements.isNullOrEmpty()) {
             emptyIntArray
         } else {
             val signal = activateCancellationSignal()
@@ -750,24 +753,24 @@ open class JdbcStatement internal constructor(
         }
     }
 
-    override fun setPoolable(poolable: Boolean) {
+    override fun setPoolable(poolable: Boolean): Unit = operationLock.withLock {
         checkClosed()
         statementState.poolable = poolable
     }
 
-    override fun isPoolable(): Boolean {
+    override fun isPoolable(): Boolean = operationLock.withLock {
         checkClosed()
-        return statementState.poolable
+        return@withLock statementState.poolable
     }
 
-    override fun closeOnCompletion() {
+    override fun closeOnCompletion(): Unit = operationLock.withLock {
         checkClosed()
         statementState.closeOnCompletion = true
     }
 
-    override fun isCloseOnCompletion(): Boolean {
+    override fun isCloseOnCompletion(): Boolean = operationLock.withLock {
         checkClosed()
-        return statementState.closeOnCompletion
+        return@withLock statementState.closeOnCompletion
     }
 
     override fun executeUpdate(sql: String, autoGeneratedKeys: Int): Int = executeUpdate(sql)
@@ -782,9 +785,9 @@ open class JdbcStatement internal constructor(
 
     override fun execute(sql: String, columnNames: Array<out String>): Boolean = execute(sql)
 
-    override fun getGeneratedKeys(): ResultSet {
+    override fun getGeneratedKeys(): ResultSet = operationLock.withLock {
         checkClosed()
-        return GeneratedKeysResultSet(lastGeneratedKey, this).also(dependentResultSets()::add)
+        return@withLock GeneratedKeysResultSet(lastGeneratedKey, this).also(dependentResultSets()::add)
     }
 
     override fun <T> unwrap(iface: Class<T>): T = if (iface.isAssignableFrom(this::class.java)) {
@@ -839,7 +842,7 @@ open class JdbcStatement internal constructor(
 
     internal fun hasOpenResultSet(): Boolean = currentResultSet?.isClosed == false
 
-    internal fun onResultSetClosed(resultSet: ResultSet, exhausted: Boolean = false) {
+    internal fun onResultSetClosed(resultSet: ResultSet, exhausted: Boolean = false): Unit = operationLock.withLock {
         if (!isClosed) {
             val wasCurrent = currentResultSet === resultSet
             if (wasCurrent) {
