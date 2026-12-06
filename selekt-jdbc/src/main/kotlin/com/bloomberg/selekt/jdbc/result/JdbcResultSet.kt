@@ -53,6 +53,7 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
 private const val READ_ONLY_ERROR = "ResultSet is read-only"
+private const val MIN_COLUMNS_FOR_LABEL_CACHE = 16
 
 private fun asciiStream(utf8: ByteArray): InputStream {
     var readPosition = utf8.indexOfFirst { it < 0 }
@@ -279,6 +280,7 @@ internal class JdbcResultSet(
     private val operationLock: ReentrantLock = (statement as? JdbcStatement)?.operationLock ?: ReentrantLock()
 ) : ResultSet {
     private var wasNull = false
+    private var columnLookupRequested = false
     private var metadata: JdbcResultSetMetaData? = null
     private var fetchSize = 0
 
@@ -308,6 +310,7 @@ internal class JdbcResultSet(
     }
 
     override fun close(): Unit = operationLock.withLock {
+        metadata?.clearColumnLabels()
         if (cursor.isClosed()) {
             return@withLock
         }
@@ -646,10 +649,28 @@ internal class JdbcResultSet(
 
     override fun findColumn(columnLabel: String): Int = operationLock.withLock {
         checkClosed()
-        when (val index = cursor.columnIndex(columnLabel)) {
+        val cachedLabels = metadata?.columnLabels
+        val index = if (cachedLabels != null) {
+            cachedLabels.indexOf(columnLabel)
+        } else {
+            findUncachedColumn(columnLabel)
+        }
+        when (index) {
             -1 -> throw SQLException("Column '$columnLabel' not found")
             else -> return@withLock index + 1
         }
+    }
+
+    private fun findUncachedColumn(columnLabel: String): Int {
+        val names = cursor.columnNames()
+        if (names.size >= MIN_COLUMNS_FOR_LABEL_CACHE) {
+            if (columnLookupRequested) {
+                val columnMetadata = getMetaData() as JdbcResultSetMetaData
+                return columnMetadata.columnIndex(columnLabel)
+            }
+            columnLookupRequested = true
+        }
+        return names.indexOfFirst { columnLabelsEqual(it, columnLabel) }
     }
 
     override fun isBeforeFirst(): Boolean = operationLock.withLock {

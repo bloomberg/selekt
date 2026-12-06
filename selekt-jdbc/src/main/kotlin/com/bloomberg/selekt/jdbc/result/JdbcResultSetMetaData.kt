@@ -31,6 +31,19 @@ internal class JdbcResultSetMetaData(
     private val cursor: ICursor,
     private val operationLock: ReentrantLock = ReentrantLock()
 ) : ResultSetMetaData {
+    internal var columnLabels: JdbcColumnLabelIndex? = null
+        private set
+
+    // Called by JdbcResultSet while holding operationLock.
+    internal fun columnIndex(label: String): Int {
+        val labels = columnLabels ?: JdbcColumnLabelIndex(cursor.columnNames()).also { columnLabels = it }
+        return labels.indexOf(label)
+    }
+
+    internal fun clearColumnLabels() {
+        columnLabels = null
+    }
+
     companion object {
         private const val BIGINT_DISPLAY_SIZE = 20
         private const val DOUBLE_DISPLAY_SIZE = 24

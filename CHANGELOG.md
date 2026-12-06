@@ -18,6 +18,7 @@ Change Log
 * Preserve SQLite file URI modes, read-only access and memory database lifetimes in JDBC.
 * Reduce JDBC numeric and JNI UTF-8 binding allocations.
 * Allow sequential JDBC transaction handoff between threads.
+* Resolve JDBC column labels without case sensitivity.
 
 ## Version 1.7.6
 
