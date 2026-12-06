@@ -626,7 +626,7 @@ internal class JdbcConnection(
 
     internal fun <T> withSession(block: SQLDatabase.() -> T): T {
         checkClosed()
-        sharedDatabase.checkTransactionThread(sessionOwner)
+        sharedDatabase.recordTransactionAccess(sessionOwner)
         return databaseSession.execute(block)
     }
 
