@@ -22,6 +22,7 @@ import java.util.stream.Stream
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.mockito.Mock
+import org.mockito.Mockito.mockConstruction
 import org.mockito.MockitoAnnotations
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doAnswer
@@ -551,6 +552,68 @@ internal class SQLConnectionTest {
         assertSame(modes.firstValue, modes.secondValue)
         assertTrue(modes.secondValue[1])
         verify(this, times(1)).prepareV2(any<Long>(), eq("SELECT ?"), any<LongArray>())
+    }
+
+    @Test
+    fun insertResultCapturesCountAndKey() = assertInsertResult(prepared = false, count = 3)
+
+    @Test
+    fun preparedInsertResultCapturesCountAndKey() = assertInsertResult(prepared = true, count = 3)
+
+    @Test
+    fun zeroChangesSuppressesStaleInsertRowId() = assertInsertResult(prepared = false, count = 0)
+
+    @Test
+    fun zeroChangesSuppressesStalePreparedInsertRowId() = assertInsertResult(prepared = true, count = 0)
+
+    private fun assertInsertResult(prepared: Boolean, count: Int): Unit = sqlite.run {
+        whenever(prepareV2(any<Long>(), any<String>(), any<LongArray>())) doAnswer {
+            (it.arguments[2] as LongArray)[0] = 43L
+            SQL_OK
+        }
+        whenever(bindParameterCount(any<Long>())) doReturn 1
+        whenever(step(any<Long>())) doReturn SQL_DONE
+        whenever(changes(any<Long>())) doReturn count
+        whenever(lastInsertRowId(any<Long>())) doReturn 17L
+        SQLConnection("file::memory:", this, databaseConfiguration, 0, CommonThreadLocalRandom, null).use { connection ->
+            val sql = "INSERT OR IGNORE INTO Foo VALUES (?)"
+            val result = if (prepared) {
+                connection.executeForInsertResult(sql, ParameterRow(1).apply { setInt(0, 42) })
+            } else {
+                connection.executeForInsertResult(sql, arrayOf(42))
+            }
+            assertEquals(count, result.changedRowCount)
+            assertEquals(if (count > 0) { 17L } else { -1L }, result.lastInsertedRowId)
+            verify(this, times(1)).step(any<Long>())
+            verify(this, times(1)).changes(any<Long>())
+            verify(this, times(if (count > 0) { 1 } else { 0 })).lastInsertRowId(any<Long>())
+            verify(this, never()).prepareV2(any<Long>(), eq("SELECT changes()"), any<LongArray>())
+        }
+    }
+
+    @Test
+    fun scalarInsertPathsDoNotAllocateInsertResults(): Unit = sqlite.run {
+        whenever(prepareV2(any<Long>(), any<String>(), any<LongArray>())) doAnswer {
+            (it.arguments[2] as LongArray)[0] = 43L
+            SQL_OK
+        }
+        whenever(bindParameterCount(any<Long>())) doReturn 1
+        whenever(step(any<Long>())) doReturn SQL_DONE
+        whenever(changes(any<Long>())) doReturn 1
+        whenever(lastInsertRowId(any<Long>())) doReturn 17L
+        mockConstruction(SQLInsertResult::class.java) { result, _ ->
+            whenever(result.lastInsertedRowId) doReturn 17L
+        }.use { results ->
+            SQLConnection("file::memory:", this, databaseConfiguration, 0, CommonThreadLocalRandom, null).use { connection ->
+                val sql = "INSERT INTO Foo VALUES (?)"
+                assertEquals(17L, connection.executeForLastInsertedRowId(sql, arrayOf(42)))
+                assertEquals(17L, connection.executeForLastInsertedRowId(sql, ParameterRow(1).apply { setInt(0, 42) }))
+                assertTrue(results.constructed().isEmpty(), "Scalar inserts must not construct SQLInsertResult")
+                verify(this, times(2)).step(any<Long>())
+                verify(this, times(2)).changes(any<Long>())
+                verify(this, times(2)).lastInsertRowId(any<Long>())
+            }
+        }
     }
 
     @Test

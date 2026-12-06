@@ -23,6 +23,7 @@ import com.bloomberg.selekt.ISQLStatement
 import com.bloomberg.selekt.OperationCancelledException
 import com.bloomberg.selekt.ParameterRow
 import com.bloomberg.selekt.SQLDatabase
+import com.bloomberg.selekt.SQLInsertResult
 import com.bloomberg.selekt.jdbc.SelektPreparedStatement
 import com.bloomberg.selekt.jdbc.isWrapperFor
 import com.bloomberg.selekt.jdbc.unwrap
@@ -145,11 +146,12 @@ internal class JdbcPreparedStatementTest {
                     invocation.getArgument<ParameterRow>(1).materialized()
                 ).use(ISQLStatement::executeUpdateDelete)
             }
-            whenever(it.executePreparedInsert(any<String>(), any<ParameterRow>())) doAnswer { invocation ->
-                it.compileStatement(
+            whenever(it.executeInsertWithResult(any<String>(), any<ParameterRow>())) doAnswer { invocation ->
+                val rowId = it.compileStatement(
                     invocation.getArgument<String>(0),
                     invocation.getArgument<ParameterRow>(1).materialized()
                 ).use(ISQLStatement::executeInsert)
+                SQLInsertResult(1, rowId)
             }
         }
         cursor = mock<ICursor> {

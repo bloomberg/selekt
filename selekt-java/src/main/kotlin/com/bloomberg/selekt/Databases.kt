@@ -204,6 +204,20 @@ class SQLDatabase(
         SQLStatement.executeRows(session, sql, bindArgs)
     }
 
+    /** Executes an INSERT and captures its affected-row count and row ID before releasing the primary connection. */
+    fun executeInsertWithResult(
+        @TrustedSql sql: String,
+        bindArgs: Array<out Any?> = EMPTY_ARRAY
+    ): SQLInsertResult = pledge {
+        session().execute(true, sql) { it.executeForInsertResult(sql, bindArgs) }
+    }
+
+    /** Counterpart of [executeInsertWithResult] that binds a [ParameterRow] without materializing an array. */
+    @JvmSynthetic
+    fun executeInsertWithResult(@TrustedSql sql: String, bindArgs: ParameterRow): SQLInsertResult = pledge {
+        session().execute(true, sql) { it.executeForInsertResult(sql, bindArgs) }
+    }
+
     @JvmSynthetic
     fun executePreparedInsert(@TrustedSql sql: String, bindArgs: ParameterRow): Long = pledge {
         session().execute(true, sql) {
