@@ -9,6 +9,7 @@ Change Log
 * Keep JDBC writes on the primary while readers remain open.
 * Bound JDBC primary connection waits by the busy timeout.
 * SQLCipher 4.22.0.
+* Support boxed numeric, BigDecimal and temporal targets in JDBC getObject.
 
 ## Version 1.7.6
 
