@@ -49,9 +49,10 @@ internal class SharedDatabase(
     private val onClose: () -> Unit = {},
     private val onConnectionReleased: (SharedDatabase) -> Unit = {}
 ) : SharedResource() {
+    // The owning thread is updated only while transactionOwnerLock is held.
     private data class TransactionOwner(
         val token: Any,
-        val thread: Thread
+        var thread: Thread
     )
 
     private val transactionOwnerLock = ReentrantLock()
@@ -70,12 +71,12 @@ internal class SharedDatabase(
     }
 
     /**
-     * Rejects attempts to hand an active transaction to another thread.
+     * Records sequential handoff so competing connections are still rejected on the transaction's active thread.
      */
-    fun checkTransactionThread(owner: Any) = transactionOwnerLock.withLock {
+    fun recordTransactionAccess(owner: Any) = transactionOwnerLock.withLock {
         val currentOwner = transactionOwner
         if (currentOwner?.token === owner && currentOwner.thread !== Thread.currentThread()) {
-            throw SQLException("JDBC connection transaction is owned by another thread")
+            currentOwner.thread = Thread.currentThread()
         }
     }
 

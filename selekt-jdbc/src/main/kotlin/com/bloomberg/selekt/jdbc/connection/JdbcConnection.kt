@@ -374,7 +374,10 @@ internal class JdbcConnection(
             try {
                 closePreparedStatementPool()
             } finally {
-                runCatching(databaseSession::close).onFailure { e ->
+                runCatching {
+                    sharedDatabase.recordTransactionAccess(sessionOwner)
+                    databaseSession.close()
+                }.onFailure { e ->
                     logger.debug("Error rolling back database session on connection close: {}", e.message)
                 }
                 sharedDatabase.releaseTransaction(sessionOwner)
@@ -616,7 +619,7 @@ internal class JdbcConnection(
 
     internal fun <T> withSession(block: SQLDatabase.() -> T): T = operationLock.withLock {
         checkClosed()
-        sharedDatabase.checkTransactionThread(sessionOwner)
+        sharedDatabase.recordTransactionAccess(sessionOwner)
         return@withLock databaseSession.execute(block)
     }
 

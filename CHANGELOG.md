@@ -17,6 +17,7 @@ Change Log
 * Reduce JNI BLOB binding allocation and copying.
 * Preserve SQLite file URI modes, read-only access and memory database lifetimes in JDBC.
 * Reduce JDBC numeric and JNI UTF-8 binding allocations.
+* Allow sequential JDBC transaction handoff between threads.
 
 ## Version 1.7.6
 
