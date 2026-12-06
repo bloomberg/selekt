@@ -59,6 +59,12 @@ internal const val DEFAULT_JDBC_POOL_SIZE = 4
  * - journalMode: SQLite journal mode (DELETE, WAL, MEMORY, etc., default: WAL)
  * - foreignKeys: Enable foreign key constraints (true/false, default: true)
  *
+ * Statement.executeUpdate executes update-script statements in order and reports the difference in SQLite's
+ * 64-bit total-change counter, including trigger and foreign-key effects. A count exceeding [Int.MAX_VALUE]
+ * raises SQLException instead of wrapping.
+ * Read-only statements and statements returning rows in update scripts raise SQLException. Earlier statements can
+ * remain applied if a later statement fails; use a JDBC transaction when the script must be atomic.
+ *
  * A private in-memory database is released when its final JDBC connection closes. Use an explicitly
  * owned [SelektDataSource] to retain an in-memory database between connections.
  *
