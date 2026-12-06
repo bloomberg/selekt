@@ -22,22 +22,16 @@ import java.sql.Date
 import java.sql.Time
 import java.sql.Timestamp
 import java.sql.Types
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
-import java.time.format.DateTimeFormatter
-import java.time.format.DateTimeParseException
-import org.slf4j.Logger
-import org.slf4j.LoggerFactory
 
 /**
  * @since 0.28.0
  */
 @Suppress("TooGenericExceptionCaught")
 internal object TypeMapping {
-    private val digitsOnly = Regex("\\d+")
-    private val logger: Logger = LoggerFactory.getLogger(TypeMapping::class.java)
-
     private const val BOOLEAN_PRECISION = 1
     private const val TINYINT_PRECISION = 3
     private const val SMALLINT_PRECISION = 5
@@ -203,23 +197,11 @@ internal object TypeMapping {
         else -> BigDecimal.ZERO
     }
 
-    private fun convertToDate(value: Any): Date? = when (value) {
-        is String -> parseDate(value)
-        is Number -> Date(value.toLong())
-        else -> null
-    }
+    private fun convertToDate(value: Any): Date = TemporalValues.date(value)
 
-    private fun convertToTime(value: Any): Time? = when (value) {
-        is String -> parseTime(value)
-        is Number -> Time(value.toLong())
-        else -> null
-    }
+    private fun convertToTime(value: Any): Time = TemporalValues.time(value)
 
-    private fun convertToTimestamp(value: Any): Timestamp? = when (value) {
-        is String -> parseTimestamp(value)
-        is Number -> Timestamp(value.toLong())
-        else -> null
-    }
+    private fun convertToTimestamp(value: Any): Timestamp = TemporalValues.timestamp(value)
 
     private fun convertToBinary(value: Any): ByteArray = when (value) {
         is ByteArray -> value
@@ -244,6 +226,8 @@ internal object TypeMapping {
         is LocalDate -> value.toString()
         is LocalTime -> value.toString()
         is LocalDateTime -> value.toString()
+        is Instant -> value.toString()
+        is java.util.Date -> value.time
         is ByteArray -> value
         else -> value.toString()
     }
@@ -299,43 +283,4 @@ internal object TypeMapping {
         else -> 0
     }
 
-    private fun parseDate(dateString: String): Date? = runCatching {
-        Date.valueOf(LocalDate.parse(dateString, DateTimeFormatter.ISO_LOCAL_DATE))
-    }.getOrElse {
-        parseTimestamp(dateString)?.let { timestamp -> Date(timestamp.time) }
-    }
-
-    private fun parseTime(timeString: String): Time? = runCatching {
-        Time.valueOf(LocalTime.parse(timeString, DateTimeFormatter.ISO_LOCAL_TIME))
-    }.getOrElse {
-        null
-    }
-
-    private fun parseTimestamp(timestampString: String): Timestamp? = timestampString.runCatching {
-        when {
-            contains('T') -> {
-                val dateTime = LocalDateTime.parse(timestampString, DateTimeFormatter.ISO_LOCAL_DATE_TIME)
-                Timestamp.valueOf(dateTime)
-            }
-            contains(' ') -> Timestamp.valueOf(timestampString)
-            matches(digitsOnly) -> Timestamp(timestampString.toLong())
-            else -> null
-        }
-    }.getOrElse {
-        when (it) {
-            is DateTimeParseException -> {
-                logger.debug("Failed to parse timestamp '{}': {}", timestampString, it.message)
-                null
-            }
-            is NumberFormatException -> {
-                logger.debug("Invalid numeric timestamp '{}': {}", timestampString, it.message)
-                null
-            }
-            is IllegalArgumentException -> {
-                logger.debug("Invalid timestamp format '{}': {}", timestampString, it.message)
-                null
-            }
-            else -> throw it
-        }
-    }
 }

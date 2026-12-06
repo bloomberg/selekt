@@ -20,10 +20,12 @@ import com.bloomberg.selekt.ColumnType
 import org.junit.jupiter.api.Test
 import java.math.BigDecimal
 import java.sql.Date
+import java.sql.SQLException
 import java.sql.Time
 import java.sql.Timestamp
 import java.sql.Types
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -93,13 +95,13 @@ internal class TypeMappingTest {
     @Test
     fun convertFromSQLiteToDate() {
         assertTrue(TypeMapping.convertFromSQLite("2025-12-25", Types.DATE) is Date)
-        assertNull(TypeMapping.convertFromSQLite("invalid-date", Types.DATE))
+        assertFailsWith<SQLException> { TypeMapping.convertFromSQLite("invalid-date", Types.DATE) }
     }
 
     @Test
     fun convertFromSQLiteToTime() {
         assertTrue(TypeMapping.convertFromSQLite("10:30:45", Types.TIME) is Time)
-        assertNull(TypeMapping.convertFromSQLite("invalid-time", Types.TIME))
+        assertFailsWith<SQLException> { TypeMapping.convertFromSQLite("invalid-time", Types.TIME) }
     }
 
     @Test
@@ -111,9 +113,9 @@ internal class TypeMappingTest {
         ).forEach {
             assertTrue(TypeMapping.convertFromSQLite(it, Types.TIMESTAMP) is Timestamp)
         }
-        assertNull(TypeMapping.convertFromSQLite("invalid-timestamp", Types.TIMESTAMP))
-        assertNull(TypeMapping.convertFromSQLite("invalidTtimestamp", Types.TIMESTAMP))
-        assertNull(TypeMapping.convertFromSQLite("2025-99-99 25:61:61", Types.TIMESTAMP))
+        assertFailsWith<SQLException> { TypeMapping.convertFromSQLite("invalid-timestamp", Types.TIMESTAMP) }
+        assertFailsWith<SQLException> { TypeMapping.convertFromSQLite("invalidTtimestamp", Types.TIMESTAMP) }
+        assertFailsWith<SQLException> { TypeMapping.convertFromSQLite("2025-99-99 25:61:61", Types.TIMESTAMP) }
     }
 
     @Test
@@ -456,17 +458,17 @@ internal class TypeMappingTest {
 
     @Test
     fun convertFromSQLiteDateFromObject() {
-        assertNull(TypeMapping.convertFromSQLite(Any(), Types.DATE))
+        assertFailsWith<SQLException> { TypeMapping.convertFromSQLite(Any(), Types.DATE) }
     }
 
     @Test
     fun convertFromSQLiteTimeFromObject() {
-        assertNull(TypeMapping.convertFromSQLite(Any(), Types.TIME))
+        assertFailsWith<SQLException> { TypeMapping.convertFromSQLite(Any(), Types.TIME) }
     }
 
     @Test
     fun convertFromSQLiteTimestampFromObject() {
-        assertNull(TypeMapping.convertFromSQLite(Any(), Types.TIMESTAMP))
+        assertFailsWith<SQLException> { TypeMapping.convertFromSQLite(Any(), Types.TIMESTAMP) }
     }
 
     @Test

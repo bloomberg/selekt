@@ -25,6 +25,7 @@ import com.bloomberg.selekt.jdbc.SelektPreparedStatement
 import com.bloomberg.selekt.jdbc.connection.JdbcConnection
 import com.bloomberg.selekt.jdbc.exception.SQLExceptionMapper
 import com.bloomberg.selekt.jdbc.result.JdbcResultSet
+import com.bloomberg.selekt.jdbc.util.TemporalValues
 import com.bloomberg.selekt.jdbc.util.TypeMapping
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -525,7 +526,8 @@ internal class JdbcPreparedStatement private constructor(
     }
 
     override fun setDate(parameterIndex: Int, x: Date?, cal: Calendar?) {
-        setDate(parameterIndex, x)
+        validateParameterIndex(parameterIndex)
+        parameterRow.setObject(parameterIndex - 1, TemporalValues.formatDate(x, cal))
     }
 
     override fun setTime(parameterIndex: Int, x: Time?) {
@@ -534,7 +536,8 @@ internal class JdbcPreparedStatement private constructor(
     }
 
     override fun setTime(parameterIndex: Int, x: Time?, cal: Calendar?) {
-        setTime(parameterIndex, x)
+        validateParameterIndex(parameterIndex)
+        parameterRow.setObject(parameterIndex - 1, TemporalValues.formatTime(x, cal))
     }
 
     override fun setTimestamp(parameterIndex: Int, x: Timestamp?) {
@@ -543,7 +546,8 @@ internal class JdbcPreparedStatement private constructor(
     }
 
     override fun setTimestamp(parameterIndex: Int, x: Timestamp?, cal: Calendar?) {
-        setTimestamp(parameterIndex, x)
+        validateParameterIndex(parameterIndex)
+        parameterRow.setObject(parameterIndex - 1, TemporalValues.formatTimestamp(x, cal))
     }
 
     override fun setObject(parameterIndex: Int, x: Any?) {

@@ -23,6 +23,7 @@ import com.bloomberg.selekt.jdbc.exception.SQLExceptionMapper
 import com.bloomberg.selekt.jdbc.lob.JdbcBlob
 import com.bloomberg.selekt.jdbc.lob.JdbcClob
 import com.bloomberg.selekt.jdbc.statement.JdbcStatement
+import com.bloomberg.selekt.jdbc.util.TemporalValues
 import com.bloomberg.selekt.jdbc.util.TypeMapping
 import java.io.ByteArrayInputStream
 import java.io.InputStream
@@ -587,56 +588,32 @@ internal class JdbcResultSet(
 
     override fun getBytes(columnLabel: String): ByteArray? = getBytes(findColumn(columnLabel))
 
-    override fun getDate(columnIndex: Int): Date? {
-        val dateString = getString(columnIndex)
-        return if (wasNull) {
-            null
-        } else {
-            dateString?.let {
-                TypeMapping.convertFromSQLite(it, Types.DATE) as? Date
-            }
-        }
-    }
+    override fun getDate(columnIndex: Int): Date? = getDate(columnIndex, null)
 
     override fun getDate(columnLabel: String): Date? = getDate(findColumn(columnLabel))
 
-    override fun getDate(columnIndex: Int, cal: Calendar?): Date? = getDate(columnIndex)
+    override fun getDate(columnIndex: Int, cal: Calendar?): Date? =
+        getObject(columnIndex)?.let { TemporalValues.date(it, cal) }
 
-    override fun getDate(columnLabel: String, cal: Calendar?): Date? = getDate(columnLabel)
+    override fun getDate(columnLabel: String, cal: Calendar?): Date? = getDate(findColumn(columnLabel), cal)
 
-    override fun getTime(columnIndex: Int): Time? {
-        val timeString = getString(columnIndex)
-        return if (wasNull) {
-            null
-        } else {
-            timeString?.let {
-                TypeMapping.convertFromSQLite(it, Types.TIME) as? Time
-            }
-        }
-    }
+    override fun getTime(columnIndex: Int): Time? = getTime(columnIndex, null)
 
     override fun getTime(columnLabel: String): Time? = getTime(findColumn(columnLabel))
 
-    override fun getTime(columnIndex: Int, cal: Calendar?): Time? = getTime(columnIndex)
+    override fun getTime(columnIndex: Int, cal: Calendar?): Time? =
+        getObject(columnIndex)?.let { TemporalValues.time(it, cal) }
 
-    override fun getTime(columnLabel: String, cal: Calendar?): Time? = getTime(columnLabel)
+    override fun getTime(columnLabel: String, cal: Calendar?): Time? = getTime(findColumn(columnLabel), cal)
 
-    override fun getTimestamp(columnIndex: Int): Timestamp? {
-        val timestampString = getString(columnIndex)
-        return if (wasNull) {
-            null
-        } else {
-            timestampString?.let {
-                TypeMapping.convertFromSQLite(it, Types.TIMESTAMP) as? Timestamp
-            }
-        }
-    }
+    override fun getTimestamp(columnIndex: Int): Timestamp? = getTimestamp(columnIndex, null)
 
     override fun getTimestamp(columnLabel: String): Timestamp? = getTimestamp(findColumn(columnLabel))
 
-    override fun getTimestamp(columnIndex: Int, cal: Calendar?): Timestamp? = getTimestamp(columnIndex)
+    override fun getTimestamp(columnIndex: Int, cal: Calendar?): Timestamp? =
+        getObject(columnIndex)?.let { TemporalValues.timestamp(it, cal) }
 
-    override fun getTimestamp(columnLabel: String, cal: Calendar?): Timestamp? = getTimestamp(columnLabel)
+    override fun getTimestamp(columnLabel: String, cal: Calendar?): Timestamp? = getTimestamp(findColumn(columnLabel), cal)
 
     override fun findColumn(columnLabel: String): Int {
         checkClosed()
