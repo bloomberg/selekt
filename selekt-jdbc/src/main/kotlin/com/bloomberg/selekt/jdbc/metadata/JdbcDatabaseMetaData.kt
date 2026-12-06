@@ -415,7 +415,8 @@ internal class JdbcDatabaseMetaData(
 
     private fun executeMetadataQuery(sql: String): ResultSet = JdbcResultSet(
         connection.withSession { database.query(sql, emptyArray()) },
-        null
+        null,
+        operationLock = connection.operationLock
     )
 
     @Suppress("Detekt.StringLiteralDuplication")

@@ -49,7 +49,8 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.util.Calendar
-import javax.annotation.concurrent.NotThreadSafe
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 private const val READ_ONLY_ERROR = "ResultSet is read-only"
 
@@ -268,22 +269,22 @@ private class Utf8ByteArrayReader(
 /**
  * @since 0.28.0
  */
-@NotThreadSafe
 @Suppress("MethodOverloading", "LargeClass", "TooGenericExceptionCaught")
 internal class JdbcResultSet(
     private val cursor: ICursor,
     private val statement: Statement?,
     private val resultSetType: Int = ResultSet.TYPE_FORWARD_ONLY,
     private val resultSetConcurrency: Int = ResultSet.CONCUR_READ_ONLY,
-    private val resultSetHoldability: Int = ResultSet.CLOSE_CURSORS_AT_COMMIT
+    private val resultSetHoldability: Int = ResultSet.CLOSE_CURSORS_AT_COMMIT,
+    private val operationLock: ReentrantLock = (statement as? JdbcStatement)?.operationLock ?: ReentrantLock()
 ) : ResultSet {
     private var wasNull = false
     private var metadata: JdbcResultSetMetaData? = null
     private var fetchSize = 0
 
-    override fun next(): Boolean {
+    override fun next(): Boolean = operationLock.withLock {
         checkClosed()
-        return try {
+        return@withLock try {
             cursor.moveToNext().also {
                 if (!it) {
                     onExhausted()
@@ -306,9 +307,9 @@ internal class JdbcResultSet(
         }
     }
 
-    override fun close() {
+    override fun close(): Unit = operationLock.withLock {
         if (cursor.isClosed()) {
-            return
+            return@withLock
         }
         cursor.close()
         (statement as? JdbcStatement)?.onResultSetClosed(this)
@@ -318,12 +319,12 @@ internal class JdbcResultSet(
         (statement as? JdbcStatement)?.onResultSetClosed(this, exhausted = true)
     }
 
-    override fun wasNull(): Boolean = wasNull
+    override fun wasNull(): Boolean = operationLock.withLock { wasNull }
 
-    override fun getString(columnIndex: Int): String? {
+    override fun getString(columnIndex: Int): String? = operationLock.withLock {
         checkClosed()
         validateColumnIndex(columnIndex)
-        return try {
+        return@withLock try {
             cursor.getString(columnIndex - 1).also { wasNull = it == null }
         } catch (e: SQLException) {
             throw SQLExceptionMapper.mapException(e)
@@ -339,10 +340,10 @@ internal class JdbcResultSet(
 
     override fun getString(columnLabel: String): String? = getString(findColumn(columnLabel))
 
-    override fun getBoolean(columnIndex: Int): Boolean {
+    override fun getBoolean(columnIndex: Int): Boolean = operationLock.withLock {
         checkClosed()
         validateColumnIndex(columnIndex)
-        return try {
+        return@withLock try {
             if (cursor.isNull(columnIndex - 1)) {
                 wasNull = true
                 false
@@ -368,10 +369,10 @@ internal class JdbcResultSet(
 
     override fun getBoolean(columnLabel: String): Boolean = getBoolean(findColumn(columnLabel))
 
-    override fun getByte(columnIndex: Int): Byte {
+    override fun getByte(columnIndex: Int): Byte = operationLock.withLock {
         checkClosed()
         validateColumnIndex(columnIndex)
-        return try {
+        return@withLock try {
             if (cursor.isNull(columnIndex - 1)) {
                 wasNull = true
                 0
@@ -393,10 +394,10 @@ internal class JdbcResultSet(
 
     override fun getByte(columnLabel: String): Byte = getByte(findColumn(columnLabel))
 
-    override fun getShort(columnIndex: Int): Short {
+    override fun getShort(columnIndex: Int): Short = operationLock.withLock {
         checkClosed()
         validateColumnIndex(columnIndex)
-        return try {
+        return@withLock try {
             if (cursor.isNull(columnIndex - 1)) {
                 wasNull = true
                 0
@@ -418,10 +419,10 @@ internal class JdbcResultSet(
 
     override fun getShort(columnLabel: String): Short = getShort(findColumn(columnLabel))
 
-    override fun getInt(columnIndex: Int): Int {
+    override fun getInt(columnIndex: Int): Int = operationLock.withLock {
         checkClosed()
         validateColumnIndex(columnIndex)
-        return try {
+        return@withLock try {
             val cursorIndex = columnIndex - 1
             when (columnType(cursorIndex)) {
                 ColumnType.INTEGER -> cursor.getInt(cursorIndex)
@@ -446,10 +447,10 @@ internal class JdbcResultSet(
 
     override fun getInt(columnLabel: String): Int = getInt(findColumn(columnLabel))
 
-    override fun getLong(columnIndex: Int): Long {
+    override fun getLong(columnIndex: Int): Long = operationLock.withLock {
         checkClosed()
         validateColumnIndex(columnIndex)
-        return try {
+        return@withLock try {
             if (cursor.isNull(columnIndex - 1)) {
                 wasNull = true
                 0L
@@ -471,10 +472,10 @@ internal class JdbcResultSet(
 
     override fun getLong(columnLabel: String): Long = getLong(findColumn(columnLabel))
 
-    override fun getFloat(columnIndex: Int): Float {
+    override fun getFloat(columnIndex: Int): Float = operationLock.withLock {
         checkClosed()
         validateColumnIndex(columnIndex)
-        return try {
+        return@withLock try {
             if (cursor.isNull(columnIndex - 1)) {
                 wasNull = true
                 0f
@@ -496,10 +497,10 @@ internal class JdbcResultSet(
 
     override fun getFloat(columnLabel: String): Float = getFloat(findColumn(columnLabel))
 
-    override fun getDouble(columnIndex: Int): Double {
+    override fun getDouble(columnIndex: Int): Double = operationLock.withLock {
         checkClosed()
         validateColumnIndex(columnIndex)
-        return try {
+        return@withLock try {
             val cursorIndex = columnIndex - 1
             when (columnType(cursorIndex)) {
                 ColumnType.INTEGER -> cursor.getInt(cursorIndex).toDouble()
@@ -524,10 +525,10 @@ internal class JdbcResultSet(
 
     override fun getDouble(columnLabel: String): Double = getDouble(findColumn(columnLabel))
 
-    override fun getBigDecimal(columnIndex: Int): BigDecimal? {
+    override fun getBigDecimal(columnIndex: Int): BigDecimal? = operationLock.withLock {
         checkClosed()
         validateColumnIndex(columnIndex)
-        return try {
+        return@withLock try {
             if (cursor.isNull(columnIndex - 1)) {
                 wasNull = true
                 null
@@ -562,10 +563,10 @@ internal class JdbcResultSet(
         scale: Int
     ): BigDecimal? = getBigDecimal(columnLabel)?.setScale(scale, BigDecimal.ROUND_HALF_UP)
 
-    override fun getBytes(columnIndex: Int): ByteArray? {
+    override fun getBytes(columnIndex: Int): ByteArray? = operationLock.withLock {
         checkClosed()
         validateColumnIndex(columnIndex)
-        return try {
+        return@withLock try {
             if (cursor.isNull(columnIndex - 1)) {
                 wasNull = true
                 null
@@ -587,9 +588,9 @@ internal class JdbcResultSet(
 
     override fun getBytes(columnLabel: String): ByteArray? = getBytes(findColumn(columnLabel))
 
-    override fun getDate(columnIndex: Int): Date? {
+    override fun getDate(columnIndex: Int): Date? = operationLock.withLock {
         val dateString = getString(columnIndex)
-        return if (wasNull) {
+        return@withLock if (wasNull) {
             null
         } else {
             dateString?.let {
@@ -604,9 +605,9 @@ internal class JdbcResultSet(
 
     override fun getDate(columnLabel: String, cal: Calendar?): Date? = getDate(columnLabel)
 
-    override fun getTime(columnIndex: Int): Time? {
+    override fun getTime(columnIndex: Int): Time? = operationLock.withLock {
         val timeString = getString(columnIndex)
-        return if (wasNull) {
+        return@withLock if (wasNull) {
             null
         } else {
             timeString?.let {
@@ -621,9 +622,9 @@ internal class JdbcResultSet(
 
     override fun getTime(columnLabel: String, cal: Calendar?): Time? = getTime(columnLabel)
 
-    override fun getTimestamp(columnIndex: Int): Timestamp? {
+    override fun getTimestamp(columnIndex: Int): Timestamp? = operationLock.withLock {
         val timestampString = getString(columnIndex)
-        return if (wasNull) {
+        return@withLock if (wasNull) {
             null
         } else {
             timestampString?.let {
@@ -638,89 +639,89 @@ internal class JdbcResultSet(
 
     override fun getTimestamp(columnLabel: String, cal: Calendar?): Timestamp? = getTimestamp(columnLabel)
 
-    override fun findColumn(columnLabel: String): Int {
+    override fun findColumn(columnLabel: String): Int = operationLock.withLock {
         checkClosed()
         when (val index = cursor.columnIndex(columnLabel)) {
             -1 -> throw SQLException("Column '$columnLabel' not found")
-            else -> return index + 1
+            else -> return@withLock index + 1
         }
     }
 
-    override fun isBeforeFirst(): Boolean {
+    override fun isBeforeFirst(): Boolean = operationLock.withLock {
         checkClosed()
-        return cursor.isBeforeFirst()
+        return@withLock cursor.isBeforeFirst()
     }
 
-    override fun isAfterLast(): Boolean {
+    override fun isAfterLast(): Boolean = operationLock.withLock {
         checkClosed()
-        return cursor.isAfterLast()
+        return@withLock cursor.isAfterLast()
     }
 
-    override fun isFirst(): Boolean {
+    override fun isFirst(): Boolean = operationLock.withLock {
         checkClosed()
-        return cursor.isFirst()
+        return@withLock cursor.isFirst()
     }
 
-    override fun isLast(): Boolean {
+    override fun isLast(): Boolean = operationLock.withLock {
         checkClosed()
-        return cursor.isLast()
+        return@withLock cursor.isLast()
     }
 
-    override fun beforeFirst() {
+    override fun beforeFirst(): Unit = operationLock.withLock {
         checkClosed()
         checkScrollable()
         cursor.moveToPosition(-1)
     }
 
-    override fun afterLast() {
+    override fun afterLast(): Unit = operationLock.withLock {
         checkClosed()
         checkScrollable()
         cursor.moveToPosition(cursor.count)
     }
 
-    override fun first(): Boolean {
+    override fun first(): Boolean = operationLock.withLock {
         checkClosed()
         checkScrollable()
-        return cursor.moveToFirst()
+        return@withLock cursor.moveToFirst()
     }
 
-    override fun last(): Boolean {
+    override fun last(): Boolean = operationLock.withLock {
         checkClosed()
         checkScrollable()
-        return cursor.moveToLast()
+        return@withLock cursor.moveToLast()
     }
 
-    override fun getRow(): Int {
+    override fun getRow(): Int = operationLock.withLock {
         checkClosed()
-        return if (cursor.isBeforeFirst() || cursor.isAfterLast()) { 0 } else { cursor.position() + 1 }
+        return@withLock if (cursor.isBeforeFirst() || cursor.isAfterLast()) { 0 } else { cursor.position() + 1 }
     }
 
-    override fun absolute(row: Int): Boolean {
-        checkClosed()
-        checkScrollable()
-        return cursor.moveToPosition(row - 1)
-    }
-
-    override fun relative(rows: Int): Boolean {
+    override fun absolute(row: Int): Boolean = operationLock.withLock {
         checkClosed()
         checkScrollable()
-        return cursor.move(rows)
+        return@withLock cursor.moveToPosition(row - 1)
     }
 
-    override fun previous(): Boolean {
+    override fun relative(rows: Int): Boolean = operationLock.withLock {
         checkClosed()
         checkScrollable()
-        return cursor.moveToPrevious()
+        return@withLock cursor.move(rows)
     }
 
-    override fun getMetaData(): ResultSetMetaData = metadata ?: JdbcResultSetMetaData(cursor).also {
+    override fun previous(): Boolean = operationLock.withLock {
+        checkClosed()
+        checkScrollable()
+        return@withLock cursor.moveToPrevious()
+    }
+
+    override fun getMetaData(): ResultSetMetaData = metadata ?: JdbcResultSetMetaData(cursor, operationLock).also {
         metadata = it
     }
 
-    override fun getObject(columnIndex: Int): Any? {
+    override fun getObject(columnIndex: Int): Any? = operationLock.withLock {
         checkClosed()
         validateColumnIndex(columnIndex)
-        return try {
+        return@withLock try {
             val cursorIndex = columnIndex - 1
             when (columnType(cursorIndex)) {
                 ColumnType.INTEGER -> cursor.getLong(cursorIndex)
@@ -743,7 +744,11 @@ internal class JdbcResultSet(
 
     override fun getObject(columnLabel: String): Any? = getObject(findColumn(columnLabel))
 
-    override fun <T> getObject(columnIndex: Int, type: Class<T>): T? {
+    override fun <T> getObject(columnIndex: Int, type: Class<T>): T? = operationLock.withLock {
+        convertObject(columnIndex, type)
+    }
+
+    private fun <T> convertObject(columnIndex: Int, type: Class<T>): T? {
         val value = getObject(columnIndex)
         @Suppress("UNCHECKED_CAST")
         return when {
@@ -808,14 +813,14 @@ internal class JdbcResultSet(
         columnIndex: Int,
         fromUtf8: (ByteArray) -> T,
         fallback: (String) -> T
-    ): T? {
+    ): T? = operationLock.withLock {
         checkClosed()
         validateColumnIndex(columnIndex)
-        return try {
+        return@withLock try {
             val cursorIndex = columnIndex - 1
             cursor.getTextBytes(cursorIndex)?.let {
                 wasNull = false
-                return fromUtf8(it)
+                return@withLock fromUtf8(it)
             }
             when (cursor.type(cursorIndex)) {
                 ColumnType.NULL -> {
@@ -846,7 +851,7 @@ internal class JdbcResultSet(
 
     override fun getWarnings(): SQLWarning? = null
 
-    override fun clearWarnings() {}
+    override fun clearWarnings() = Unit
 
     override fun getCursorName(): String = throw SQLFeatureNotSupportedException("Named cursors not supported")
 
@@ -858,9 +863,9 @@ internal class JdbcResultSet(
 
     override fun getHoldability(): Int = resultSetHoldability
 
-    override fun isClosed(): Boolean = cursor.isClosed()
+    override fun isClosed(): Boolean = operationLock.withLock { cursor.isClosed() }
 
-    override fun setFetchDirection(direction: Int) {
+    override fun setFetchDirection(direction: Int): Unit = operationLock.withLock {
         if (direction != ResultSet.FETCH_FORWARD) {
             throw SQLFeatureNotSupportedException("Only FETCH_FORWARD is supported")
         }
@@ -868,7 +873,7 @@ internal class JdbcResultSet(
 
     override fun getFetchDirection(): Int = ResultSet.FETCH_FORWARD
 
-    override fun setFetchSize(rows: Int) {
+    override fun setFetchSize(rows: Int): Unit = operationLock.withLock {
         checkClosed()
         if (rows < 0) {
             throw SQLException("Fetch size must be >= 0, got: $rows")
@@ -876,7 +881,7 @@ internal class JdbcResultSet(
         fetchSize = rows
     }
 
-    override fun getFetchSize(): Int = fetchSize
+    override fun getFetchSize(): Int = operationLock.withLock { fetchSize }
 
     override fun getNClob(columnIndex: Int): NClob = throw SQLFeatureNotSupportedException()
 
@@ -894,40 +899,40 @@ internal class JdbcResultSet(
 
     override fun getArray(columnLabel: String): java.sql.Array = throw SQLFeatureNotSupportedException()
 
-    override fun getBlob(columnIndex: Int): Blob? {
+    override fun getBlob(columnIndex: Int): Blob? = operationLock.withLock {
         checkClosed()
         val bytes = getBytes(columnIndex)
         wasNull = bytes == null
-        return if (bytes != null) {
+        return@withLock if (bytes != null) {
             JdbcBlob(bytes)
         } else {
             null
         }
     }
 
-    override fun getBlob(columnLabel: String): Blob? {
+    override fun getBlob(columnLabel: String): Blob? = operationLock.withLock {
         checkClosed()
         val bytes = getBytes(columnLabel)
         wasNull = bytes == null
-        return if (bytes != null) {
+        return@withLock if (bytes != null) {
             JdbcBlob(bytes)
         } else {
             null
         }
     }
 
-    override fun getClob(columnIndex: Int): Clob? {
+    override fun getClob(columnIndex: Int): Clob? = operationLock.withLock {
         checkClosed()
         val text = getString(columnIndex)
         wasNull = text == null
-        return if (text != null) JdbcClob(text) else null
+        return@withLock if (text != null) JdbcClob(text) else null
     }
 
-    override fun getClob(columnLabel: String): Clob? {
+    override fun getClob(columnLabel: String): Clob? = operationLock.withLock {
         checkClosed()
         val text = getString(columnLabel)
         wasNull = text == null
-        return if (text != null) {
+        return@withLock if (text != null) {
             JdbcClob(text)
         } else {
             null
