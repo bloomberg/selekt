@@ -93,6 +93,7 @@ private data class SavepointInfo(
 
 private class SQLSessionState(
     var inOuterTransaction: Boolean = false,
+    var usesPrimaryConnection: Boolean = true,
     var outerSuccessful: Boolean = false,
     var savepointStack: ArrayList<SavepointInfo> = ArrayList(),
     var transactionSql: String = "",
@@ -100,6 +101,7 @@ private class SQLSessionState(
 ) {
     fun clear() {
         inOuterTransaction = false
+        usesPrimaryConnection = true
         outerSuccessful = false
         savepointStack = ArrayList()
         transactionSql = ""
@@ -130,6 +132,8 @@ internal class SQLSession(
     private val state = SQLSessionState()
 
     override fun beginDeferredTransaction() = begin(SQLiteTransactionMode.DEFERRED, null)
+
+    fun beginReadOnlyTransaction() = begin(SQLiteTransactionMode.DEFERRED, null, primary = false)
 
     override fun beginDeferredTransactionWithListener(listener: SQLTransactionListener) =
         begin(SQLiteTransactionMode.DEFERRED, listener)
@@ -298,12 +302,13 @@ internal class SQLSession(
         val oldTransactionSql = state.transactionSql
         val oldTransactionListener = state.transactionListener
         val oldRetainCount = retainCount
+        val oldUsesPrimaryConnection = state.usesPrimaryConnection
         state.outerSuccessful = true
         internalEnd(oldRetainCount)
         if (pauseMillis > 0L) {
             Thread.sleep(pauseMillis)
         }
-        internalBegin(oldTransactionSql, oldTransactionListener, oldRetainCount)
+        internalBegin(oldTransactionSql, oldTransactionListener, oldRetainCount, oldUsesPrimaryConnection)
         state.apply {
             inOuterTransaction = true
             outerSuccessful = false
@@ -393,12 +398,13 @@ internal class SQLSession(
 
     private fun begin(
         mode: SQLiteTransactionMode,
-        listener: SQLTransactionListener?
-    ) = begin(mode.sql, listener)
+        listener: SQLTransactionListener?,
+        primary: Boolean = true
+    ) = begin(mode.sql, listener, primary)
 
-    private fun begin(sql: String, listener: SQLTransactionListener?) {
+    private fun begin(sql: String, listener: SQLTransactionListener?, primary: Boolean = true) {
         if (!state.inOuterTransaction) {
-            internalBegin(sql, listener)
+            internalBegin(sql, listener, primary = primary)
         } else {
             SavepointInfo("sp_auto_${state.savepointStack.size}").let {
                 execute(true) { executor ->
@@ -412,12 +418,17 @@ internal class SQLSession(
     private fun internalBegin(
         sql: String,
         listener: SQLTransactionListener?,
-        permits: Int = 1
+        permits: Int = 1,
+        primary: Boolean = true
     ) {
-        retain(true, sql, permits).runCatching {
+        val executor = if (primary) retain(true, sql, permits) else retainSecondary(sql, permits)
+        state.usesPrimaryConnection = primary || executor.isPrimary
+        executor.runCatching {
             executeWithRetry(sql)
             state.inOuterTransaction = true
-            onTransactionStateChanged(true)
+            if (state.usesPrimaryConnection) {
+                onTransactionStateChanged(true)
+            }
             listener?.let {
                 state.transactionListener = it
                 if (useNativeListeners) {
@@ -434,8 +445,7 @@ internal class SQLSession(
                     }
                 }.exceptionOrNull()?.let(it::addSuppressed)
             }
-            state.clear()
-            runCatching { onTransactionStateChanged(false) }.exceptionOrNull()?.let(it::addSuppressed)
+            runCatching(::clearTransactionState).exceptionOrNull()?.let(it::addSuppressed)
             runCatching { release(permits) }.exceptionOrNull()?.let(it::addSuppressed)
             throw it
         }
@@ -457,13 +467,20 @@ internal class SQLSession(
                     }
                 }
             } finally {
-                state.clear()
                 try {
-                    onTransactionStateChanged(false)
+                    clearTransactionState()
                 } finally {
                     release(permits)
                 }
             }
+        }
+    }
+
+    private fun clearTransactionState() {
+        val usesPrimaryConnection = state.usesPrimaryConnection
+        state.clear()
+        if (usesPrimaryConnection) {
+            onTransactionStateChanged(false)
         }
     }
 
@@ -568,7 +585,11 @@ internal open class Session<K : Any, T : IPooledObject<K>>(
     protected fun retainSecondary(
         key: K,
         permits: Int = 1
-    ) = retain(false, permits) { pool.borrowSecondaryObject(key) }
+    ) = if (pool.hasSecondaryPool) {
+        retain(false, permits) { pool.borrowSecondaryObject(key) }
+    } else {
+        retain(true, key, permits)
+    }
 
     protected fun release(permits: Int = 1) = obj!!.release(permits)
 
