@@ -114,6 +114,7 @@ internal class JdbcTransactionOwnershipTest {
                 }
                 second.autoCommit = false
                 second.commit()
+                second.autoCommit = true
                 assertEquals(0, rowCount(second))
                 first.commit()
                 assertEquals(1, rowCount(second))
@@ -133,6 +134,7 @@ internal class JdbcTransactionOwnershipTest {
                 }
                 second.autoCommit = false
                 second.rollback()
+                second.autoCommit = true
                 assertEquals(0, rowCount(second))
                 first.commit()
                 assertEquals(1, rowCount(second))
@@ -350,6 +352,7 @@ internal class JdbcTransactionOwnershipTest {
                     owner.createStatement().use {
                         assertEquals(1, it.executeUpdate("INSERT INTO test(value) VALUES ('round-$index')"))
                     }
+                    observer.autoCommit = true
                     assertEquals(committedRows, rowCount(observer))
                     if (commit) {
                         owner.commit()
@@ -358,6 +361,7 @@ internal class JdbcTransactionOwnershipTest {
                         owner.rollback()
                     }
                     assertEquals(committedRows, rowCount(observer))
+                    observer.autoCommit = false
                 }
             }
         }

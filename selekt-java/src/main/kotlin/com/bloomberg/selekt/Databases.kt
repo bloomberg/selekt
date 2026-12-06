@@ -148,7 +148,7 @@ class SQLDatabase(
      * The returned session is not thread-safe and must be closed when no longer needed.
      *
      * @param beforePrimaryConnectionAccess invoked before waiting for the primary connection.
-     * @param onTransactionStateChanged invoked at successful transaction begin and at every subsequent end.
+     * @param onTransactionStateChanged invoked at successful primary-connection transaction begin and subsequent end.
      */
     @JvmSynthetic
     fun openSession(

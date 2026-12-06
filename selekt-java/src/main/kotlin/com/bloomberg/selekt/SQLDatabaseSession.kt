@@ -47,6 +47,15 @@ class SQLDatabaseSession internal constructor(
         return database.withSession(session, block)
     }
 
+    /**
+     * Begins a deferred transaction on the current executor, if retained; otherwise borrows a reader or, for a
+     * single-connection pool, the primary. Existing executor leases must stay pinned to preserve their statement state.
+     */
+    @JvmSynthetic
+    fun beginReadOnlyTransaction() {
+        execute { session.beginReadOnlyTransaction() }
+    }
+
     override fun close() {
         if (closed.compareAndSet(false, true)) {
             try {

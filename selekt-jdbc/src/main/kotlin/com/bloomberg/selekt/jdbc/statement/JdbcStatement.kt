@@ -420,6 +420,7 @@ open class JdbcStatement internal constructor(
                 queryUpTo(sql, args, 1, signal)
             }
         }
+        connection.ensureTransaction(sql)
         if (sql.readsConnectionState()) {
             return@withSession database.withPrimaryConnection {
                 queryResult(sql, args, signal)
@@ -445,6 +446,7 @@ open class JdbcStatement internal constructor(
                 queryUpTo(sql, args, 1, signal)
             }
         }
+        connection.ensureTransaction(isWalCheckpoint)
         if (!isReadOnly || sql.readsConnectionState()) {
             return@withSession database.withPrimaryConnection {
                 queryResult(sql, args, signal)
@@ -465,7 +467,7 @@ open class JdbcStatement internal constructor(
         else -> query(sql, args, signal)
     }
 
-    // Materialising read-only manual transactions prevents a streaming cursor pinning a WAL snapshot past this call.
+    // Materialise read-only manual results so cursor lifetime does not extend beyond the transaction boundary.
     private fun canStreamResults(): Boolean = statementState.resultSetType == ResultSet.TYPE_FORWARD_ONLY &&
         (!connection.isReadOnly || connection.autoCommit)
 

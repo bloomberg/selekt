@@ -61,6 +61,25 @@ internal class SelektDataSourceTest {
     }
 
     @Test
+    fun autoCloseableScopeReleasesOwnershipAfterFailure() {
+        val source = SelektDataSource().apply { databasePath = ":memory:" }
+        assertFailsWith<IllegalStateException> {
+            source.use {
+                it.connection.use { connection ->
+                    connection.createStatement().use { statement ->
+                        statement.executeUpdate("CREATE TABLE scope_probe(id INTEGER)")
+                    }
+                }
+                error("Application failed")
+            }
+        }
+        assertTrue(source.isClosed())
+        assertEquals(0, source.cachedDatabaseCount)
+        assertFailsWith<SQLException> { source.connection }
+        source.close()
+    }
+
+    @Test
     fun dataSourceConfiguration(): Unit = dataSource.run {
         databasePath = "/tmp/test.db"
         maxPoolSize = 20

@@ -25,6 +25,8 @@ internal class TieredObjectPool<K : Any, T : IPooledObject<K>> internal construc
     private val primaryPool: SingleObjectPool<K, T>,
     private val secondaryPool: CommonObjectPool<K, T>?
 ) : Closeable {
+    val hasSecondaryPool: Boolean get() = secondaryPool != null
+
     override fun close() {
         try {
             primaryPool.close()

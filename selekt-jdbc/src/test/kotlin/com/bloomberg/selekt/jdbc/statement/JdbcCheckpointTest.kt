@@ -31,6 +31,8 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 
 internal class JdbcCheckpointTest {
     @TempDir
@@ -132,6 +134,7 @@ internal class JdbcCheckpointTest {
                 assertEquals(42, it.getInt(1))
             }
         }
+        connection.rollback() // The SELECT above starts its own manual transaction.
         connection.prepareStatement("$CHECKPOINT; PRAGMA user_version=23").use { statement ->
             assertTrue(statement.execute())
             assertCheckpointResult(assertNotNull(statement.resultSet))
@@ -145,23 +148,39 @@ internal class JdbcCheckpointTest {
                 assertEquals(0, it.getInt(1))
             }
         }
+        connection.rollback()
     }
 
-    @Test
-    fun checkpointDoesNotCommitActiveTransaction() = withManualConnection { connection ->
+    @ParameterizedTest
+    @ValueSource(strings = ["execute", "executeQuery", "executeUpdate"])
+    fun checkpointDoesNotCommitActiveWritableTransaction(method: String) = withManualConnection { connection ->
         connection.createStatement().use { statement ->
             statement.executeUpdate("INSERT INTO entries VALUES (2)")
-            assertFailsWith<SQLException> { statement.execute(CHECKPOINT) }
+            assertFailsWith<SQLException> {
+                when (method) {
+                    "execute" -> statement.execute(CHECKPOINT)
+                    "executeQuery" -> statement.executeQuery(CHECKPOINT)
+                    else -> statement.executeUpdate(CHECKPOINT)
+                }
+            }
             connection.prepareStatement(CHECKPOINT).use { prepared ->
-                assertFailsWith<SQLException> { prepared.execute() }
+                assertFailsWith<SQLException> {
+                    when (method) {
+                        "execute" -> prepared.execute()
+                        "executeQuery" -> prepared.executeQuery()
+                        else -> prepared.executeUpdate()
+                    }
+                }
             }
             assertTrue((connection as JdbcConnection).withSession { inTransaction })
+            assertEquals(1, statement.executeUpdate("INSERT INTO entries VALUES (3)"))
             connection.rollback()
             statement.executeQuery("SELECT count(*) FROM entries").use {
                 assertTrue(it.next())
                 assertEquals(1, it.getInt(1))
             }
         }
+        connection.rollback()
     }
 
     @Test
@@ -186,6 +205,7 @@ internal class JdbcCheckpointTest {
                 assertEquals(0, it.getInt(1))
             }
         }
+        connection.rollback()
     }
 
     private fun withManualConnection(block: (Connection) -> Unit) {
