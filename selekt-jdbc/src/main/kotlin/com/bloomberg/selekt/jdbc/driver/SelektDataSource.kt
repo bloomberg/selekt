@@ -249,7 +249,13 @@ class SelektDataSource internal constructor(
                 val (connectionURL, mergedProperties) = snapshotConnectionSettings()
                 val database = getOrCreateDatabase(connectionURL, mergedProperties, encryptionKeyBytes, keyHash)
                 runCatching {
-                    JdbcConnection(database, connectionURL, mergedProperties)
+                    JdbcConnection(database, connectionURL, mergedProperties).also {
+                        warnAboutUnknownProperties(it, connectionURL, listOf(
+                            PROPERTY_POOL_SIZE, PROPERTY_BORROW_WAIT_TIMEOUT, PROPERTY_BUSY_TIMEOUT,
+                            PROPERTY_PAGE_CACHE_SIZE_KIB, PROPERTY_MMAP_SIZE_BYTES, PROPERTY_CURSOR_WINDOW_SIZE,
+                            PROPERTY_CURSOR_WINDOW_BYTE_SIZE, PROPERTY_JOURNAL_MODE, PROPERTY_FOREIGN_KEYS
+                        ))
+                    }
                 }.getOrElse {
                     runCatching(database::releaseConnection)
                     throw it
@@ -388,7 +394,9 @@ class SelektDataSource internal constructor(
         properties: Properties,
         encryptionKeyBytes: ByteArray?
     ): SQLDatabase {
-        val configuration = buildDatabaseConfiguration(properties)
+        val configuration = buildDatabaseConfiguration(properties).let {
+            if (connectionURL.isReadOnly) { it.copy(journalMode = null) } else { it }
+        }
         val sqlite = object : SQLite(externalSQLiteSingleton()) {
             override fun throwSQLException(
                 code: SQLCode,

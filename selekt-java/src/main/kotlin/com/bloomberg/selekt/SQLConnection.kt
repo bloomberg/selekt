@@ -47,6 +47,7 @@ internal class SQLConnection(
     flags: Int,
     private val random: IRandom,
     key: DatabaseKey?,
+    override val isPrimary: Boolean = SQL_OPEN_READONLY and flags == 0,
     private val progressHandlerSetting: () -> ProgressHandlerSetting? = { null }
 ) : CloseableSQLExecutor {
     private val databaseHandle = sqlite.open(path, flags)
@@ -69,8 +70,6 @@ internal class SQLConnection(
         get() = sqlite.getAutocommit(databaseHandle) != 0
 
     override val isReadOnly = SQL_OPEN_READONLY and flags != 0
-
-    override val isPrimary = !isReadOnly
 
     // Guarded by and exclusively used by the pool.
     override var tag = false

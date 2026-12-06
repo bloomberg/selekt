@@ -31,6 +31,7 @@ import java.sql.DriverManager
 import java.sql.DriverPropertyInfo
 import java.sql.SQLException
 import java.sql.SQLFeatureNotSupportedException
+import java.sql.SQLWarning
 import java.util.Properties
 import java.util.logging.Logger as JulLogger
 import kotlin.concurrent.thread
@@ -42,7 +43,9 @@ internal const val DEFAULT_JDBC_CURSOR_WINDOW_BYTE_SIZE = DatabaseConfiguration.
 internal const val DEFAULT_JDBC_POOL_SIZE = 4
 
 /**
- * Supports the URL format: jdbc:sqlite:path/to/database.sqlite[?properties]
+ * Supports the URL format: jdbc:sqlite:path/to/database.sqlite[?properties]. SQLite `file:` URIs retain their
+ * full query when opened and cached. `mode=ro` opens a read-only database without changing its journal mode.
+ * Classpath resource URLs are unsupported. Unknown URL properties produce connection warnings.
  *
  * Supported connection properties:
  * - poolSize: Maximum connection pool size (integer, default: 4)
@@ -56,6 +59,10 @@ internal const val DEFAULT_JDBC_POOL_SIZE = 4
  * - cursorWindowByteSize: Maximum estimated bytes retained in a scrollable cursor window (integer, default: 2097152)
  * - journalMode: SQLite journal mode (DELETE, WAL, MEMORY, etc., default: WAL)
  * - foreignKeys: Enable foreign key constraints (true/false, default: true)
+ *
+ * Unrecognised URL and Properties names produce SQLWarning entries and log warnings without their values.
+ * Xerial-style property aliases are not applied; use the supported camel-case names listed above.
+ * The foreignKeys default remains true.
  *
  * A private in-memory database is released when its final JDBC connection closes. Use an explicitly
  * owned [SelektDataSource] to retain an in-memory database between connections.
@@ -126,7 +133,14 @@ class SelektDriver : Driver {
             canonicalizeConnectionProperties(mergedProperties)
             val sharedDatabase = getOrCreateDatabase(connectionURL, mergedProperties)
             runCatching {
-                JdbcConnection(sharedDatabase, connectionURL, mergedProperties)
+                JdbcConnection(sharedDatabase, connectionURL, mergedProperties).also {
+                    warnAboutUnknownProperties(
+                        it,
+                        connectionURL,
+                        getPropertyInfo(url, info).map { property -> property.name },
+                        info
+                    )
+                }
             }.getOrElse {
                 runCatching(sharedDatabase::releaseConnection)
                 throw it
@@ -231,7 +245,9 @@ class SelektDriver : Driver {
         connectionURL: ConnectionURL,
         properties: Properties
     ): SQLDatabase {
-        val configuration = buildDatabaseConfiguration(properties)
+        val configuration = buildDatabaseConfiguration(properties).let {
+            if (connectionURL.isReadOnly) { it.copy(journalMode = null) } else { it }
+        }
         val sqlite = object : com.bloomberg.selekt.SQLite(
             externalSQLiteSingleton()
         ) {
@@ -337,4 +353,30 @@ internal fun Properties.getNonNegativeLongProperty(name: String): Long? = getPro
     val parsedValue = requireNotNull(value.toLongOrNull()) { "$name must be a 64-bit integer" }
     require(parsedValue >= 0L) { "$name must be non-negative" }
     parsedValue
+}
+
+internal fun warnAboutUnknownProperties(
+    connection: JdbcConnection,
+    url: ConnectionURL,
+    supportedProperties: Collection<String>,
+    additionalProperties: Properties = Properties()
+) {
+    val supportedUrlProperties = supportedProperties.toMutableSet()
+    if (url.databasePath.startsWith("file:")) {
+        supportedUrlProperties.addAll(listOf("mode", "cache", "immutable", "nolock", "psow", "vfs", "modeof", "8_3_names"))
+    }
+    val unknownUrl = url.properties.stringPropertyNames().filterNot(supportedUrlProperties::contains)
+    val additionalNames = additionalProperties.stringPropertyNames() + additionalProperties.keys.filterIsInstance<String>()
+    val unknownAdditional = additionalNames.filterNot(supportedProperties::contains)
+    (unknownUrl + unknownAdditional).toSortedSet().forEach { name ->
+        val advice = when (name) {
+            "journal_mode" -> "use 'journalMode' instead"
+            "busy_timeout" -> "use 'busyTimeout' instead"
+            "foreign_keys" -> "use 'foreignKeys' instead"
+            else -> "it may be ignored"
+        }
+        val message = "Unrecognised JDBC property '$name'; $advice"
+        connection.addWarning(SQLWarning(message))
+        LoggerFactory.getLogger(SelektDriver::class.java).warn("{}", message)
+    }
 }
