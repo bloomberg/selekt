@@ -49,7 +49,7 @@ import java.sql.Statement
 import java.sql.Time
 import java.sql.Timestamp
 import java.util.Calendar
-import javax.annotation.concurrent.NotThreadSafe
+import kotlin.concurrent.withLock
 
 private const val INITIAL_BATCH_CHUNK_SIZE = 1024
 
@@ -180,7 +180,6 @@ private fun prepareCacheEntry(
  * @since 0.28.0
  */
 @Suppress("LongParameterList", "TooGenericExceptionCaught")
-@NotThreadSafe
 internal class JdbcPreparedStatement private constructor(
     connection: JdbcConnection,
     database: SQLDatabase,
@@ -269,9 +268,9 @@ internal class JdbcPreparedStatement private constructor(
 
     override fun executeLargeUpdate(sql: String, columnNames: Array<out String>): Long = rejectSqlArgument()
 
-    override fun executeQuery(): ResultSet {
+    override fun executeQuery(): ResultSet = operationLock.withLock {
         checkClosed()
-        return runCatching {
+        return@withLock runCatching {
             closeCurrentResultSet()
             val signal = activateCancellationSignal()
             runCatching {
@@ -288,10 +287,10 @@ internal class JdbcPreparedStatement private constructor(
         }
     }
 
-    override fun executeUpdate(): Int {
+    override fun executeUpdate(): Int = operationLock.withLock {
         checkClosed()
         connection.checkWritable()
-        return try {
+        return@withLock try {
             closeCurrentResultSet()
             val signal = activateCancellationSignal()
             try {
@@ -308,9 +307,9 @@ internal class JdbcPreparedStatement private constructor(
         }
     }
 
-    override fun execute(): Boolean {
+    override fun execute(): Boolean = operationLock.withLock {
         checkClosed()
-        return try {
+        return@withLock try {
             executeInternal()
         } catch (e: OperationCancelledException) {
             throw SQLExceptionMapper.mapCancellation(e)
@@ -388,25 +387,25 @@ internal class JdbcPreparedStatement private constructor(
         }
     }
 
-    override fun close() {
+    override fun close(): Unit = operationLock.withLock {
         if (closeOnce()) {
             cacheEntry.reset()
             connection.returnPreparedStatement(cacheEntry)
         }
     }
 
-    override fun clearParameters() {
+    override fun clearParameters(): Unit = operationLock.withLock {
         checkClosed()
         parameterRow.clear()
     }
 
-    override fun addBatch() {
+    override fun addBatch(): Unit = operationLock.withLock {
         checkClosed()
         batchRows.add(parameterRow)
         ++totalBatchCount
     }
 
-    override fun clearBatch() {
+    override fun clearBatch(): Unit = operationLock.withLock {
         checkClosed()
         batchRows.clear()
         totalBatchCount = 0
@@ -420,7 +419,11 @@ internal class JdbcPreparedStatement private constructor(
         }
     }
 
-    override fun executeBatchShared(): IntArray {
+    override fun executeBatchShared(): IntArray = operationLock.withLock {
+        executeBatchInternal()
+    }
+
+    private fun executeBatchInternal(): IntArray {
         checkClosed()
         closeCurrentResultSet()
         if (totalBatchCount == 0) {
@@ -429,12 +432,7 @@ internal class JdbcPreparedStatement private constructor(
         val signal = activateCancellationSignal()
         try {
             withCancellation(signal, primary = true) {
-                if (isWalCheckpoint) {
-                    throw SQLException("Checkpoints are not allowed in batch execution")
-                }
-                if (database.compileStatement(sql).use { it.isReadOnly }) {
-                    throw SQLException("Read-only statements are not allowed in batch execution")
-                }
+                checkBatchExecution()
                 connection.ensureTransaction(isWalCheckpoint)
                 batchRows(sql, batchRows)
             }
@@ -460,108 +458,122 @@ internal class JdbcPreparedStatement private constructor(
         }
     }
 
-    override fun setNull(parameterIndex: Int, sqlType: Int) {
+    private fun checkBatchExecution() {
+        if (isWalCheckpoint) {
+            throw SQLException("Checkpoints are not allowed in batch execution")
+        }
+        if (database.compileStatement(sql).use { it.isReadOnly }) {
+            throw SQLException("Read-only statements are not allowed in batch execution")
+        }
+    }
+
+    override fun setNull(parameterIndex: Int, sqlType: Int): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setNull(parameterIndex - 1)
     }
 
-    override fun setNull(parameterIndex: Int, sqlType: Int, typeName: String?) {
+    override fun setNull(parameterIndex: Int, sqlType: Int, typeName: String?): Unit = operationLock.withLock {
         setNull(parameterIndex, sqlType)
     }
 
-    override fun setBoolean(parameterIndex: Int, x: Boolean) {
+    override fun setBoolean(parameterIndex: Int, x: Boolean): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setInt(parameterIndex - 1, if (x) { 1 } else { 0 })
     }
 
-    override fun setByte(parameterIndex: Int, x: Byte) {
+    override fun setByte(parameterIndex: Int, x: Byte): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setInt(parameterIndex - 1, x.toInt())
     }
 
-    override fun setShort(parameterIndex: Int, x: Short) {
+    override fun setShort(parameterIndex: Int, x: Short): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setInt(parameterIndex - 1, x.toInt())
     }
 
-    override fun setInt(parameterIndex: Int, x: Int) {
+    override fun setInt(parameterIndex: Int, x: Int): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setInt(parameterIndex - 1, x)
     }
 
-    override fun setLong(parameterIndex: Int, x: Long) {
+    override fun setLong(parameterIndex: Int, x: Long): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setLong(parameterIndex - 1, x)
     }
 
-    override fun setFloat(parameterIndex: Int, x: Float) {
+    override fun setFloat(parameterIndex: Int, x: Float): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setDouble(parameterIndex - 1, x.toDouble())
     }
 
-    override fun setDouble(parameterIndex: Int, x: Double) {
+    override fun setDouble(parameterIndex: Int, x: Double): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setDouble(parameterIndex - 1, x)
     }
 
-    override fun setBigDecimal(parameterIndex: Int, x: BigDecimal?) {
+    override fun setBigDecimal(parameterIndex: Int, x: BigDecimal?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setObject(parameterIndex - 1, x?.toPlainString())
     }
 
-    override fun setString(parameterIndex: Int, x: String?) {
+    override fun setString(parameterIndex: Int, x: String?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setObject(parameterIndex - 1, x)
     }
 
-    override fun setBytes(parameterIndex: Int, x: ByteArray?) {
+    override fun setBytes(parameterIndex: Int, x: ByteArray?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setObject(parameterIndex - 1, x)
     }
 
-    override fun setDate(parameterIndex: Int, x: Date?) {
+    override fun setDate(parameterIndex: Int, x: Date?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setObject(parameterIndex - 1, x?.toString())
     }
 
-    override fun setDate(parameterIndex: Int, x: Date?, cal: Calendar?) {
+    override fun setDate(parameterIndex: Int, x: Date?, cal: Calendar?): Unit = operationLock.withLock {
         setDate(parameterIndex, x)
     }
 
-    override fun setTime(parameterIndex: Int, x: Time?) {
+    override fun setTime(parameterIndex: Int, x: Time?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setObject(parameterIndex - 1, x?.toString())
     }
 
-    override fun setTime(parameterIndex: Int, x: Time?, cal: Calendar?) {
+    override fun setTime(parameterIndex: Int, x: Time?, cal: Calendar?): Unit = operationLock.withLock {
         setTime(parameterIndex, x)
     }
 
-    override fun setTimestamp(parameterIndex: Int, x: Timestamp?) {
+    override fun setTimestamp(parameterIndex: Int, x: Timestamp?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setObject(parameterIndex - 1, x?.toString())
     }
 
-    override fun setTimestamp(parameterIndex: Int, x: Timestamp?, cal: Calendar?) {
+    override fun setTimestamp(parameterIndex: Int, x: Timestamp?, cal: Calendar?): Unit = operationLock.withLock {
         setTimestamp(parameterIndex, x)
     }
 
-    override fun setObject(parameterIndex: Int, x: Any?) {
+    override fun setObject(parameterIndex: Int, x: Any?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setAny(parameterIndex - 1, TypeMapping.convertToSQLite(x))
     }
 
-    override fun setObject(parameterIndex: Int, x: Any?, targetSqlType: Int) {
+    override fun setObject(parameterIndex: Int, x: Any?, targetSqlType: Int): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setAny(parameterIndex - 1, TypeMapping.convertToSQLite(x))
     }
 
-    override fun setObject(parameterIndex: Int, x: Any?, targetSqlType: Int, scaleOrLength: Int) {
+    override fun setObject(
+        parameterIndex: Int,
+        x: Any?,
+        targetSqlType: Int,
+        scaleOrLength: Int
+    ): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setAny(parameterIndex - 1, TypeMapping.convertToSQLite(x))
     }
 
-    override fun setAsciiStream(parameterIndex: Int, x: InputStream?, length: Int) {
+    override fun setAsciiStream(parameterIndex: Int, x: InputStream?, length: Int): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setObject(
             parameterIndex - 1,
@@ -569,55 +581,55 @@ internal class JdbcPreparedStatement private constructor(
         )
     }
 
-    override fun setAsciiStream(parameterIndex: Int, x: InputStream?, length: Long) {
+    override fun setAsciiStream(parameterIndex: Int, x: InputStream?, length: Long): Unit = operationLock.withLock {
         setAsciiStream(parameterIndex, x, validatedStreamLength(length))
     }
 
-    override fun setAsciiStream(parameterIndex: Int, x: InputStream?) {
+    override fun setAsciiStream(parameterIndex: Int, x: InputStream?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setObject(parameterIndex - 1, x?.readNBytes(MAX_STREAM_LENGTH)?.toString(Charsets.US_ASCII))
     }
 
     @Deprecated("Deprecated in Java", ReplaceWith("setCharacterStream(parameterIndex, x, length)"))
-    override fun setUnicodeStream(parameterIndex: Int, x: InputStream?, length: Int) {
+    override fun setUnicodeStream(parameterIndex: Int, x: InputStream?, length: Int): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setObject(parameterIndex - 1, x?.readNBytes(validatedStreamLength(length))?.toString(Charsets.UTF_16))
     }
 
-    override fun setBinaryStream(parameterIndex: Int, x: InputStream?, length: Int) {
+    override fun setBinaryStream(parameterIndex: Int, x: InputStream?, length: Int): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setObject(parameterIndex - 1, x?.readNBytes(validatedStreamLength(length)))
     }
 
-    override fun setBinaryStream(parameterIndex: Int, x: InputStream?, length: Long) {
+    override fun setBinaryStream(parameterIndex: Int, x: InputStream?, length: Long): Unit = operationLock.withLock {
         setBinaryStream(parameterIndex, x, validatedStreamLength(length))
     }
 
-    override fun setBinaryStream(parameterIndex: Int, x: InputStream?) {
+    override fun setBinaryStream(parameterIndex: Int, x: InputStream?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setObject(parameterIndex - 1, x?.readNBytes(MAX_STREAM_LENGTH))
     }
 
-    override fun setCharacterStream(parameterIndex: Int, reader: Reader?, length: Int) {
+    override fun setCharacterStream(parameterIndex: Int, reader: Reader?, length: Int): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setObject(parameterIndex - 1, reader?.readBounded(validatedStreamLength(length)))
     }
 
-    override fun setCharacterStream(parameterIndex: Int, reader: Reader?, length: Long) {
+    override fun setCharacterStream(parameterIndex: Int, reader: Reader?, length: Long): Unit = operationLock.withLock {
         setCharacterStream(parameterIndex, reader, validatedStreamLength(length))
     }
 
-    override fun setCharacterStream(parameterIndex: Int, reader: Reader?) {
+    override fun setCharacterStream(parameterIndex: Int, reader: Reader?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         parameterRow.setObject(parameterIndex - 1, reader?.readBounded(MAX_STREAM_LENGTH))
     }
 
-    override fun setRef(parameterIndex: Int, x: Ref?) {
+    override fun setRef(parameterIndex: Int, x: Ref?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         throw SQLFeatureNotSupportedException()
     }
 
-    override fun setBlob(parameterIndex: Int, x: Blob?) {
+    override fun setBlob(parameterIndex: Int, x: Blob?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         if (x == null) {
             parameterRow.setNull(parameterIndex - 1)
@@ -626,7 +638,7 @@ internal class JdbcPreparedStatement private constructor(
         }
     }
 
-    override fun setBlob(parameterIndex: Int, inputStream: InputStream?, length: Long) {
+    override fun setBlob(parameterIndex: Int, inputStream: InputStream?, length: Long): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         if (inputStream == null) {
             parameterRow.setNull(parameterIndex - 1)
@@ -635,7 +647,7 @@ internal class JdbcPreparedStatement private constructor(
         }
     }
 
-    override fun setBlob(parameterIndex: Int, inputStream: InputStream?) {
+    override fun setBlob(parameterIndex: Int, inputStream: InputStream?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         if (inputStream == null) {
             parameterRow.setNull(parameterIndex - 1)
@@ -644,7 +656,7 @@ internal class JdbcPreparedStatement private constructor(
         }
     }
 
-    override fun setClob(parameterIndex: Int, x: Clob?) {
+    override fun setClob(parameterIndex: Int, x: Clob?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         if (x == null) {
             parameterRow.setNull(parameterIndex - 1)
@@ -654,7 +666,7 @@ internal class JdbcPreparedStatement private constructor(
         }
     }
 
-    override fun setClob(parameterIndex: Int, reader: Reader?, length: Long) {
+    override fun setClob(parameterIndex: Int, reader: Reader?, length: Long): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         if (reader == null) {
             parameterRow.setNull(parameterIndex - 1)
@@ -663,7 +675,7 @@ internal class JdbcPreparedStatement private constructor(
         }
     }
 
-    override fun setClob(parameterIndex: Int, reader: Reader?) {
+    override fun setClob(parameterIndex: Int, reader: Reader?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         if (reader == null) {
             parameterRow.setNull(parameterIndex - 1)
@@ -672,22 +684,22 @@ internal class JdbcPreparedStatement private constructor(
         }
     }
 
-    override fun setArray(parameterIndex: Int, x: java.sql.Array?) {
+    override fun setArray(parameterIndex: Int, x: java.sql.Array?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         throw SQLFeatureNotSupportedException()
     }
 
-    override fun setURL(parameterIndex: Int, x: URL?) {
+    override fun setURL(parameterIndex: Int, x: URL?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         throw SQLFeatureNotSupportedException()
     }
 
-    override fun setRowId(parameterIndex: Int, x: RowId?) {
+    override fun setRowId(parameterIndex: Int, x: RowId?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         throw SQLFeatureNotSupportedException()
     }
 
-    override fun setNString(parameterIndex: Int, value: String?) {
+    override fun setNString(parameterIndex: Int, value: String?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         throw SQLFeatureNotSupportedException()
     }
@@ -696,32 +708,32 @@ internal class JdbcPreparedStatement private constructor(
         parameterIndex: Int,
         value: Reader?,
         length: Long
-    ) {
+    ): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         throw SQLFeatureNotSupportedException()
     }
 
-    override fun setNCharacterStream(parameterIndex: Int, value: Reader?) {
+    override fun setNCharacterStream(parameterIndex: Int, value: Reader?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         throw SQLFeatureNotSupportedException()
     }
 
-    override fun setNClob(parameterIndex: Int, value: NClob?) {
+    override fun setNClob(parameterIndex: Int, value: NClob?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         throw SQLFeatureNotSupportedException()
     }
 
-    override fun setNClob(parameterIndex: Int, reader: Reader?, length: Long) {
+    override fun setNClob(parameterIndex: Int, reader: Reader?, length: Long): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         throw SQLFeatureNotSupportedException()
     }
 
-    override fun setNClob(parameterIndex: Int, reader: Reader?) {
+    override fun setNClob(parameterIndex: Int, reader: Reader?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         throw SQLFeatureNotSupportedException()
     }
 
-    override fun setSQLXML(parameterIndex: Int, xmlObject: SQLXML?) {
+    override fun setSQLXML(parameterIndex: Int, xmlObject: SQLXML?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
         throw SQLFeatureNotSupportedException()
     }
@@ -730,9 +742,9 @@ internal class JdbcPreparedStatement private constructor(
         throw SQLFeatureNotSupportedException("Metadata not available for prepared statements")
     }
 
-    override fun getParameterMetaData(): ParameterMetaData {
+    override fun getParameterMetaData(): ParameterMetaData = operationLock.withLock {
         val parameters = arrayOfNulls<Any>(parameterCount)
         parameterRow.materializeTo(parameters)
-        return JdbcParameterMetaData(parameterCount, parameters)
+        return@withLock JdbcParameterMetaData(parameterCount, parameters)
     }
 }
