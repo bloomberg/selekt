@@ -136,12 +136,18 @@ class SelektDataSource internal constructor(
             synchronized(configurationLock) { field = value }
         }
 
-    /** Maximum time to wait for the primary connection, in milliseconds, or `-1` to wait indefinitely. */
-    @Volatile
-    var borrowWaitTimeoutMillis: Long = -1L
+    private var configuredBorrowWaitTimeoutMillis: Long? = null
+
+    /**
+     * Maximum primary connection wait in milliseconds, from `-1` to [Long.MAX_VALUE].
+     * Defaults to [busyTimeout] until explicitly set; `-1` waits indefinitely and `0` fails immediately
+     * if the primary connection is unavailable.
+     */
+    var borrowWaitTimeoutMillis: Long
+        get() = synchronized(configurationLock) { configuredBorrowWaitTimeoutMillis ?: busyTimeout.toLong() }
         set(value) {
             require(value >= -1L) { "Connection borrow timeout must be non-negative or -1" }
-            synchronized(configurationLock) { field = value }
+            synchronized(configurationLock) { configuredBorrowWaitTimeoutMillis = value }
         }
 
     @Volatile
