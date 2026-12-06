@@ -60,6 +60,10 @@ internal const val DEFAULT_JDBC_POOL_SIZE = 4
  * - journalMode: SQLite journal mode (DELETE, WAL, MEMORY, etc., default: WAL)
  * - foreignKeys: Enable foreign key constraints (true/false, default: true)
  *
+ * Unrecognised URL and Properties names produce SQLWarning entries and log warnings without their values.
+ * Xerial-style property aliases are not applied; use the supported camel-case names listed above.
+ * The foreignKeys default remains true.
+ *
  * A private in-memory database is released when its final JDBC connection closes. Use an explicitly
  * owned [SelektDataSource] to retain an in-memory database between connections.
  *
@@ -130,10 +134,11 @@ class SelektDriver : Driver {
             val sharedDatabase = getOrCreateDatabase(connectionURL, mergedProperties)
             runCatching {
                 JdbcConnection(sharedDatabase, connectionURL, mergedProperties).also {
-                    warnAboutUnknownUrlProperties(
+                    warnAboutUnknownProperties(
                         it,
                         connectionURL,
-                        getPropertyInfo(url, info).map { property -> property.name }
+                        getPropertyInfo(url, info).map { property -> property.name },
+                        info
                     )
                 }
             }.getOrElse {
@@ -350,17 +355,28 @@ internal fun Properties.getNonNegativeLongProperty(name: String): Long? = getPro
     parsedValue
 }
 
-internal fun warnAboutUnknownUrlProperties(
+internal fun warnAboutUnknownProperties(
     connection: JdbcConnection,
     url: ConnectionURL,
-    supportedProperties: Collection<String>
+    supportedProperties: Collection<String>,
+    additionalProperties: Properties = Properties()
 ) {
-    val supported = supportedProperties.toMutableSet()
+    val supportedUrlProperties = supportedProperties.toMutableSet()
     if (url.databasePath.startsWith("file:")) {
-        supported.addAll(listOf("mode", "cache", "immutable", "nolock", "psow", "vfs", "modeof", "8_3_names"))
+        supportedUrlProperties.addAll(listOf("mode", "cache", "immutable", "nolock", "psow", "vfs", "modeof", "8_3_names"))
     }
-    url.properties.stringPropertyNames().filterNot(supported::contains).sorted().forEach { name ->
-        connection.addWarning(SQLWarning("Unrecognised JDBC URL property '$name'; it may be ignored"))
-        LoggerFactory.getLogger(SelektDriver::class.java).warn("Unrecognised JDBC URL property '{}'", name)
+    val unknownUrl = url.properties.stringPropertyNames().filterNot(supportedUrlProperties::contains)
+    val additionalNames = additionalProperties.stringPropertyNames() + additionalProperties.keys.filterIsInstance<String>()
+    val unknownAdditional = additionalNames.filterNot(supportedProperties::contains)
+    (unknownUrl + unknownAdditional).toSortedSet().forEach { name ->
+        val advice = when (name) {
+            "journal_mode" -> "use 'journalMode' instead"
+            "busy_timeout" -> "use 'busyTimeout' instead"
+            "foreign_keys" -> "use 'foreignKeys' instead"
+            else -> "it may be ignored"
+        }
+        val message = "Unrecognised JDBC property '$name'; $advice"
+        connection.addWarning(SQLWarning(message))
+        LoggerFactory.getLogger(SelektDriver::class.java).warn("{}", message)
     }
 }
