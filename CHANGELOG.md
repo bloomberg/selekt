@@ -13,6 +13,7 @@ Change Log
 * Route JDBC SQL transaction commands through the managed session.
 * Serialize JDBC operations sharing a connection.
 * Match SQLite integer-prefix conversion when reading JDBC text as int.
+* Preserve JDBC BigDecimal precision and scale without expanding large exponents.
 
 ## Version 1.7.6
 

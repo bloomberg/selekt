@@ -26,6 +26,7 @@ import com.bloomberg.selekt.jdbc.connection.JdbcConnection
 import com.bloomberg.selekt.jdbc.exception.SQLExceptionMapper
 import com.bloomberg.selekt.jdbc.result.JdbcResultSet
 import com.bloomberg.selekt.jdbc.util.TypeMapping
+import com.bloomberg.selekt.jdbc.util.decimalText
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.Reader
@@ -531,7 +532,7 @@ internal class JdbcPreparedStatement private constructor(
 
     override fun setBigDecimal(parameterIndex: Int, x: BigDecimal?): Unit = operationLock.withLock {
         validateParameterIndex(parameterIndex)
-        parameterRow.setObject(parameterIndex - 1, x?.toPlainString())
+        parameterRow.setObject(parameterIndex - 1, x?.let(::decimalText))
     }
 
     override fun setString(parameterIndex: Int, x: String?): Unit = operationLock.withLock {

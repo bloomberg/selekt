@@ -88,6 +88,8 @@ internal class TypeMappingFuzzTest {
             "0".toByteArray(),
             "9223372036854775808".toByteArray(),
             "1e1000000".toByteArray(),
+            "1e2010000000".toByteArray(),
+            "1e-2010000000".toByteArray(),
             "2026-09-08T23:59:59.999999999".toByteArray(),
             byteArrayOf(0xC0.toByte(), 0x80.toByte())
         )

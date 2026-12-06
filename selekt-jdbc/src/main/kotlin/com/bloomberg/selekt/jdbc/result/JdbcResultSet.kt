@@ -525,6 +525,7 @@ internal class JdbcResultSet(
 
     override fun getDouble(columnLabel: String): Double = getDouble(findColumn(columnLabel))
 
+    /** Reads INTEGER and TEXT values exactly and REAL values through their stored double precision. */
     override fun getBigDecimal(columnIndex: Int): BigDecimal? = operationLock.withLock {
         checkClosed()
         validateColumnIndex(columnIndex)
@@ -534,8 +535,12 @@ internal class JdbcResultSet(
                 null
             } else {
                 wasNull = false
-                val value = cursor.getDouble(columnIndex - 1)
-                BigDecimal.valueOf(value)
+                val index = columnIndex - 1
+                when (cursor.type(index)) {
+                    ColumnType.INTEGER -> BigDecimal.valueOf(cursor.getLong(index))
+                    ColumnType.FLOAT -> BigDecimal.valueOf(cursor.getDouble(index))
+                    else -> BigDecimal(cursor.getString(index))
+                }
             }
         } catch (e: SQLException) {
             throw SQLExceptionMapper.mapException(e)
@@ -719,13 +724,17 @@ internal class JdbcResultSet(
     }
 
     override fun getObject(columnIndex: Int): Any? = operationLock.withLock {
+        readObject(columnIndex)
+    }
+
+    private fun readObject(columnIndex: Int, targetType: Class<*>? = null): Any? {
         checkClosed()
         validateColumnIndex(columnIndex)
-        return@withLock try {
+        return try {
             val cursorIndex = columnIndex - 1
             when (columnType(cursorIndex)) {
                 ColumnType.INTEGER -> cursor.getLong(cursorIndex)
-                ColumnType.FLOAT -> cursor.getDouble(cursorIndex)
+                ColumnType.FLOAT -> floatingObject(cursor.getDouble(cursorIndex), targetType)
                 ColumnType.STRING -> cursor.getString(cursorIndex)
                 ColumnType.BLOB -> cursor.getBlob(cursorIndex)
                 ColumnType.NULL -> null
@@ -754,10 +763,11 @@ internal class JdbcResultSet(
     }
 
     private fun <T> convertObject(columnIndex: Int, type: Class<T>): T? {
-        val value = getObject(columnIndex) ?: return null
+        val value = readObject(columnIndex, type) ?: return null
         val sourceType = value.javaClass
         return try {
             val converted = when {
+                type == Int::class.java && value is Int -> value
                 type.isInstance(value) -> value
                 type == String::class.java -> value.toString()
                 type == BigDecimal::class.java -> decimalObject(value)
@@ -774,6 +784,17 @@ internal class JdbcResultSet(
             }
         } catch (e: RuntimeException) {
             throw SQLExceptionMapper.mapException(objectConversionException(sourceType, type, e))
+        }
+    }
+
+    private fun floatingObject(value: Double, targetType: Class<*>?): Any {
+        if (targetType != Int::class.java && targetType != Int::class.javaObjectType) return value
+        return try {
+            val integral = integralValue(value)
+            require(integral in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) { "Numeric value outside target range" }
+            integral.toInt()
+        } catch (e: IllegalArgumentException) {
+            throw objectConversionException(Double::class.javaObjectType, targetType, e)
         }
     }
 
@@ -799,18 +820,20 @@ internal class JdbcResultSet(
     private fun integralValue(value: Any, minimum: Long, maximum: Long): Long {
         val converted = when (value) {
             is Long -> value
-            is Double -> {
-                // Long.MAX_VALUE rounds up to 2^63 as a Double, so the upper bound is exclusive.
-                require(value.isFinite() && value >= Long.MIN_VALUE.toDouble() && value < -Long.MIN_VALUE.toDouble()) {
-                    "Numeric value outside Long range"
-                }
-                value.toLong()
-            }
+            is Double -> integralValue(value)
             is String -> value.toLong()
             else -> throw IllegalArgumentException("Unsupported integral source type")
         }
         require(converted in minimum..maximum) { "Numeric value outside target range" }
         return converted
+    }
+
+    private fun integralValue(value: Double): Long {
+        // Long.MAX_VALUE rounds up to 2^63 as a Double, so the upper bound is exclusive.
+        require(value.isFinite() && value >= Long.MIN_VALUE.toDouble() && value < -Long.MIN_VALUE.toDouble()) {
+            "Numeric value outside Long range"
+        }
+        return value.toLong()
     }
 
     private inline fun <T : Number> numericValue(

@@ -87,7 +87,7 @@ public class JdbcTypedObjectAllocationBenchmark {
             .measurementIterations(3).measurementTime(TimeValue.milliseconds(300))
             .addProfiler(GCProfiler.class)
             .verbosity(VerboseMode.SILENT)
-            .jvmArgs("-Xms64m", "-Xmx64m")
+            .jvmArgs("-Xms64m", "-Xmx64m", "-XX:-DoEscapeAnalysis")
             .shouldFailOnError(true);
         if (Runtime.version().feature() >= 25) options.jvmArgsAppend("--enable-native-access=ALL-UNNAMED");
         final RunResult result = new Runner(options.build()).runSingle();

@@ -299,6 +299,24 @@ internal class JdbcResultSetTest {
     }
 
     @Test
+    fun typedRealIntUsesOneTypeProbeAndOneValueRead() {
+        for (target in listOf(Int::class.java, Int::class.javaObjectType)) {
+            val cursor = mock<ICursor> {
+                whenever(it.columnCount) doReturn 1
+                whenever(it.type(0)) doReturn ColumnType.FLOAT
+                whenever(it.getDouble(0)) doReturn 1024.75
+            }
+
+            assertEquals(1024, JdbcResultSet(cursor, mockStatement).getObject(1, target))
+
+            verify(cursor).type(0)
+            verify(cursor).getDouble(0)
+            verify(cursor, never()).isNull(0)
+            verify(cursor, never()).getLong(0)
+        }
+    }
+
+    @Test
     fun typedTemporalAndDecimalTextUseOneTypeProbeAndOneValueRead() {
         listOf(
             Triple(LocalDate::class.java, "2024-03-05", LocalDate.of(2024, 3, 5)),
