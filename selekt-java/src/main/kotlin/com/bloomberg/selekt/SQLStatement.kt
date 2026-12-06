@@ -50,89 +50,85 @@ internal enum class SQLStatementType(
 }
 
 private const val SUFFICIENT_SQL_PREFIX_LENGTH = 3
+private const val ROLLBACK_TOKEN = "ROLLBACK"
 private const val ONLY_BATCH_UPDATES = "Only batched updates are permitted."
 
-private class SQLTokenCursor(private val sql: String) {
-    private var index = 0
-    private var tokenStart = 0
-    private var tokenLength = 0
-
-    fun firstTokenIndex(): Int {
-        skipSeparators()
-        return index
-    }
-
-    fun next(): Boolean {
-        skipSeparators()
-        tokenLength = 0
-        if (index >= sql.length || sql[index].isNotEnglishLetter()) {
-            return false
-        }
-        tokenStart = index
-        while (index < sql.length && !sql[index].isNotEnglishLetter()) {
-            ++index
-        }
-        tokenLength = index - tokenStart
-        return true
-    }
-
-    fun tokenEquals(expected: String): Boolean =
-        tokenLength == expected.length && sql.regionMatches(tokenStart, expected, 0, tokenLength, ignoreCase = true)
-
-    private fun skipSeparators() {
-        while (index < sql.length) {
-            when {
-                sql.startsWith("--", index) -> skipLineComment()
-                sql.startsWith("/*", index) -> skipBlockComment()
-                sql[index].isNotEnglishLetter() -> ++index
-                else -> return
-            }
+// Keep token positions in primitive indices: classification must not depend on escape analysis
+// eliminating a mutable cursor allocation when callers add synchronization or session wrappers.
+private fun String.sqlTokenIndex(startIndex: Int): Int {
+    var index = startIndex
+    while (index < length) {
+        index = when {
+            startsWith("--", index) -> sqlLineCommentEnd(index + 2)
+            startsWith("/*", index) -> sqlBlockCommentEnd(index + 2)
+            this[index].isNotEnglishLetter() -> index + 1
+            else -> return index
         }
     }
-
-    private fun skipLineComment() {
-        index = sql.indexOfAny(charArrayOf('\n', '\r'), index + 2).let { end ->
-            if (end < 0) { sql.length } else { end + 1 }
-        }
-    }
-
-    private fun skipBlockComment() {
-        index = sql.indexOf("*/", index + 2).let { end ->
-            if (end < 0) { sql.length } else { end + 2 }
-        }
-    }
+    return index
 }
 
-private fun SQLTokenCursor.resolveTransactionStatementType(): SQLStatementType? = if (!next()) {
-    null
-} else {
-    when {
-        tokenEquals("BEGIN") -> SQLStatementType.BEGIN
-        tokenEquals("COMMIT") || tokenEquals("END") -> SQLStatementType.COMMIT
-        tokenEquals("ROLLBACK") -> if (isToClauseAfterOptionalTransaction()) {
-            SQLStatementType.SAVEPOINT
-        } else {
-            SQLStatementType.ABORT
-        }
-        tokenEquals("SAVEPOINT") || tokenEquals("RELEASE") -> SQLStatementType.SAVEPOINT
-        else -> null
+private fun String.sqlLineCommentEnd(startIndex: Int): Int {
+    var index = startIndex
+    while (index < length && this[index] != '\n' && this[index] != '\r') {
+        ++index
     }
+    return index
 }
 
-private fun SQLTokenCursor.isToClauseAfterOptionalTransaction(): Boolean =
-    next() && if (tokenEquals("TRANSACTION")) { next() && tokenEquals("TO") } else { tokenEquals("TO") }
+private fun String.sqlBlockCommentEnd(startIndex: Int): Int {
+    val end = indexOf("*/", startIndex)
+    return if (end < 0) { length } else { end + 2 }
+}
+
+private fun String.sqlTokenEquals(index: Int, token: String): Boolean {
+    if (index > length - token.length) {
+        return false
+    }
+    // Keywords contain ASCII capitals; Unicode case folds must not extend an ASCII token.
+    var offset = 0
+    while (offset < token.length) {
+        val actual = this[index + offset]
+        val expected = token[offset]
+        if (actual != expected && actual.code != expected.code + ('a' - 'A')) {
+            break
+        }
+        ++offset
+    }
+    val end = index + token.length
+    return offset == token.length && (end == length || this[end].isNotEnglishLetter())
+}
+
+private fun String.resolveTransactionStatementType(index: Int): SQLStatementType? = when {
+    sqlTokenEquals(index, "BEGIN") -> SQLStatementType.BEGIN
+    sqlTokenEquals(index, "COMMIT") || sqlTokenEquals(index, "END") -> SQLStatementType.COMMIT
+    sqlTokenEquals(index, ROLLBACK_TOKEN) -> if (isToClauseAfterOptionalTransaction(index + ROLLBACK_TOKEN.length)) {
+        SQLStatementType.SAVEPOINT
+    } else {
+        SQLStatementType.ABORT
+    }
+    sqlTokenEquals(index, "SAVEPOINT") || sqlTokenEquals(index, "RELEASE") -> SQLStatementType.SAVEPOINT
+    else -> null
+}
+
+private fun String.isToClauseAfterOptionalTransaction(afterRollback: Int): Boolean {
+    var index = sqlTokenIndex(afterRollback)
+    if (sqlTokenEquals(index, "TRANSACTION")) {
+        index = sqlTokenIndex(index + "TRANSACTION".length)
+    }
+    return sqlTokenEquals(index, "TO")
+}
 
 @JvmSynthetic
 internal fun String.isRollbackToSavepointClause(): Boolean {
-    val cursor = SQLTokenCursor(this)
-    return cursor.next() && cursor.tokenEquals("ROLLBACK") && cursor.isToClauseAfterOptionalTransaction()
+    val index = sqlTokenIndex(0)
+    return sqlTokenEquals(index, ROLLBACK_TOKEN) && isToClauseAfterOptionalTransaction(index + ROLLBACK_TOKEN.length)
 }
 
 @JvmSynthetic
 internal fun String.resolvedSqlStatementType(): SQLStatementType {
-    val tokenCursor = SQLTokenCursor(this)
-    val firstTokenIndex = tokenCursor.firstTokenIndex()
-    tokenCursor.resolveTransactionStatementType()?.let { return it }
+    val firstTokenIndex = sqlTokenIndex(0)
+    resolveTransactionStatementType(firstTokenIndex)?.let { return it }
     val sql = substring(firstTokenIndex)
     return if (sql.length < SUFFICIENT_SQL_PREFIX_LENGTH) {
         SQLStatementType.OTHER
@@ -423,6 +419,23 @@ internal class SQLStatement private constructor(
         namedParameters[name] ?: throw IllegalArgumentException(
             "Named parameter '$name' not found in SQL. Available parameters: ${namedParameters.keys}"
         )
+}
+
+private val EMPTY_WRITABLE_STATEMENT_INFORMATION = SQLStatementInformation(false, 0, emptyArray(), emptyArray())
+
+internal fun sqlStatementInformation(
+    isReadOnly: Boolean,
+    parameterCount: Int,
+    columnNames: Array<out String>,
+    columnMetadata: Array<out ColumnMetadata>
+): SQLStatementInformation {
+    val isEmpty = parameterCount == 0 && columnNames.isEmpty() && columnMetadata.isEmpty()
+    // Keep this distinct from SQLQuery's empty transaction marker, which is compared by identity.
+    return if (!isReadOnly && isEmpty) {
+        EMPTY_WRITABLE_STATEMENT_INFORMATION
+    } else {
+        SQLStatementInformation(isReadOnly, parameterCount, columnNames, columnMetadata)
+    }
 }
 
 @Suppress("UseDataClass")

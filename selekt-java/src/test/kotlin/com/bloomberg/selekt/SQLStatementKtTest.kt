@@ -18,8 +18,32 @@ package com.bloomberg.selekt
 
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertSame
 
 internal class SQLStatementKtTest {
+    @Test
+    fun statementInformationPreservesNonEmptyMetadata() {
+        val names = arrayOf("value")
+        val metadata = arrayOf(ColumnMetadata("INTEGER", null, null, null))
+        for (readOnly in listOf(false, true)) {
+            for (parameters in 0..1) {
+                for (columns in 0..1) {
+                    val expectedNames = names.take(columns).toTypedArray()
+                    val expectedMetadata = metadata.take(columns).toTypedArray()
+                    val information = sqlStatementInformation(readOnly, parameters, expectedNames, expectedMetadata)
+                    assertEquals(readOnly, information.isReadOnly)
+                    assertEquals(parameters, information.parameterCount)
+                    assertEquals(expectedNames.toList(), information.columnNames.toList())
+                    assertEquals(expectedMetadata.toList(), information.columnMetadata.toList())
+                }
+            }
+        }
+        assertSame(
+            sqlStatementInformation(false, 0, emptyArray(), emptyArray()),
+            sqlStatementInformation(false, 0, emptyArray(), emptyArray())
+        )
+    }
+
     @Test
     fun alterSqlStatement() {
         assertEquals(SQLStatementType.DDL, "ALTER".resolvedSqlStatementType())
@@ -372,6 +396,17 @@ internal class SQLStatementKtTest {
             assertEquals(SQLStatementType.SELECT, "-- $keyword\r\nSELECT 1".resolvedSqlStatementType())
             assertEquals(SQLStatementType.SELECT, "/* $keyword */ ;\r\nSELECT 1".resolvedSqlStatementType())
         }
+    }
+
+    @Test
+    fun rollbackTokensRetainAsciiCaseMatching() {
+        listOf("ROLLBAC\u212A TO sp", "ROLLBACK TRAN\u017FACTION TO sp").forEach { sql ->
+            assertEquals(SQLStatementType.ABORT, sql.resolvedSqlStatementType(), sql)
+            assertEquals(false, sql.isRollbackToSavepointClause(), sql)
+        }
+        val mixed = "rOlLbAcK /* before */ TrAnSaCtIoN -- target\r\n To sp"
+        assertEquals(SQLStatementType.SAVEPOINT, mixed.resolvedSqlStatementType())
+        assertEquals(true, mixed.isRollbackToSavepointClause())
     }
 
     private fun String.caseVariants() = listOf(

@@ -68,6 +68,10 @@ internal const val DEFAULT_JDBC_POOL_SIZE = 4
  * active transaction. Query-only and batch calls reject transaction control. SQL commands leave the JDBC
  * auto-commit setting unchanged.
  *
+ * Operations on one JDBC connection and its owned statements and result sets are serialized.
+ * This does not establish concurrency safety across independent connections or direct core API access:
+ * SQLite builds with THREADSAFE=0 require application-wide coordination of SQLite calls.
+ *
  * A private in-memory database is released when its final JDBC connection closes. Use an explicitly
  * owned [SelektDataSource] to retain an in-memory database between connections.
  *
