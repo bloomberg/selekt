@@ -22,6 +22,7 @@ import com.bloomberg.selekt.commons.forEachByPositionUntil
 import com.bloomberg.selekt.commons.forUntil
 import java.io.EOFException
 import java.io.IOException
+import java.sql.SQLException
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.concurrent.locks.ReentrantLock
@@ -91,6 +92,7 @@ internal class SQLConnection(
             sqlite.extendedResultCodes(databaseHandle, 0)
             configuration.trace?.let { sqlite.traceV2(databaseHandle, it()) }
             sqlite.busyTimeout(databaseHandle, configuration.busyTimeoutMillis)
+            configuration.journalMode?.let { configureJournalMode(path, it) }
             configuration.pageCacheSizeKiB?.let { sqlite.exec(databaseHandle, "PRAGMA cache_size=-$it") }
             configuration.mmapSizeBytes?.let { sqlite.exec(databaseHandle, "PRAGMA mmap_size=$it") }
             configuration.foreignKeys?.let { sqlite.exec(databaseHandle, "PRAGMA foreign_keys=${if (it) { 1 } else { 0 }}") }
@@ -99,6 +101,24 @@ internal class SQLConnection(
         }.exceptionOrNull()?.let {
             close()
             throw it
+        }
+    }
+
+    private fun configureJournalMode(path: String, requested: SQLiteJournalMode) {
+        val expected = if (path.isInMemoryDatabase() && requested != SQLiteJournalMode.OFF) {
+            SQLiteJournalMode.MEMORY
+        } else {
+            requested
+        }
+        val actual = withPreparedStatement("PRAGMA journal_mode=${requested.name}") {
+            if (step() == SQL_ROW) columnString(0) else null
+        }
+        if (!expected.name.equals(actual, ignoreCase = true)) {
+            throw SQLException(
+                "Could not apply SQLite journal mode $requested: expected $expected, " +
+                    "SQLite returned ${actual ?: "no result"}",
+                "HY000"
+            )
         }
     }
 

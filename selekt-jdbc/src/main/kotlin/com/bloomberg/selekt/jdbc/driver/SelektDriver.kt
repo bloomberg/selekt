@@ -268,6 +268,7 @@ class SelektDriver : Driver {
         val baseConfig = journalMode.databaseConfiguration
         baseConfig.copy(
             maxConnectionPoolSize = poolSize,
+            journalMode = journalMode,
             busyTimeoutMillis = busyTimeout,
             pageCacheSizeKiB = pageCacheSizeKiB,
             mmapSizeBytes = getNonNegativeLongProperty(PROPERTY_MMAP_SIZE_BYTES),

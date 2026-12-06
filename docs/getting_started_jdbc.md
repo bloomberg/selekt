@@ -395,13 +395,16 @@ The shared array is driver-owned and must be treated as read-only. A later batch
 
 ## Connection properties
 
-| Property           | Type    | Default          | Description                                                                   |
-|--------------------|---------|------------------|-------------------------------------------------------------------------------|
-| `journalMode`      | String  | `WAL`            | SQLite journal mode (`DELETE`, `TRUNCATE`, `PERSIST`, `MEMORY`, `WAL`, `OFF`) |
-| `busyTimeout`      | int     | `2500`           | SQLite busy timeout in milliseconds                                           |
-| `poolSize`         | int     | `4`              | Maximum connection pool size                                                  |
-| `pageCacheSizeKiB` | int     | SQLite's default | Approximate page-cache size in KiB per physical connection                    |
-| `foreignKeys`      | boolean | `true`           | Enable foreign key constraints                                                |
+| Property               | Type    | Default          | Description                                                                   |
+|------------------------|---------|------------------|-------------------------------------------------------------------------------|
+| `journalMode`          | String  | `WAL`            | SQLite journal mode (`DELETE`, `TRUNCATE`, `PERSIST`, `MEMORY`, `WAL`, `OFF`) |
+| `busyTimeout`          | int     | `2500`           | SQLite busy timeout in milliseconds                                           |
+| `poolSize`             | int     | `4`              | Maximum connection pool size                                                  |
+| `pageCacheSizeKiB`     | int     | SQLite's default | Approximate page-cache size in KiB per physical connection                    |
+| `mmapSizeBytes`        | long    | SQLite's default | Maximum bytes to memory map per physical connection; `0` disables mmap        |
+| `cursorWindowSize`     | int     | `1024`           | Maximum rows retained in a scrollable cursor window                           |
+| `cursorWindowByteSize` | int     | `2097152`        | Maximum estimated bytes retained in a scrollable cursor window                |
+| `foreignKeys`          | boolean | `true`           | Enable foreign key constraints                                                |
 
 `pageCacheSizeKiB` must be positive. Selekt applies a value of `N` as `PRAGMA cache_size=-N`; SQLite interprets the
 negative form as an approximate size in KiB, not as a number of pages.

@@ -17,6 +17,7 @@
 package com.bloomberg.selekt
 
 import java.nio.ByteBuffer
+import java.sql.SQLException
 import java.util.stream.Stream
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -193,6 +194,69 @@ internal class SQLConnectionTest {
         assertFailsWith<IllegalStateException> {
             SQLConnection("file::memory:", this, databaseConfiguration, 0, CommonThreadLocalRandom, null)
         }
+    }
+
+    @Test
+    fun acceptsRequestedJournalMode(): Unit = sqlite.run {
+        stubJournalModeResult("WaL")
+        SQLConnection(
+            "journal.db", this, databaseConfiguration.copy(journalMode = SQLiteJournalMode.WAL),
+            SQL_OPEN_READWRITE, CommonThreadLocalRandom, null
+        ).use {
+            verify(this@run).columnText(JOURNAL_STATEMENT, 0)
+        }
+    }
+
+    @Test
+    fun unexpectedJournalModesCloseTheFailedConnection(): Unit = sqlite.run {
+        listOf("delete", "memory", "unknown", null).forEach { actual ->
+            stubJournalModeResult(actual)
+            val failure = assertFailsWith<SQLException> {
+                SQLConnection(
+                    "journal.db", this, databaseConfiguration.copy(journalMode = SQLiteJournalMode.WAL),
+                    SQL_OPEN_READWRITE, CommonThreadLocalRandom, null
+                )
+            }
+            assertEquals("HY000", failure.sqlState)
+            assertTrue(failure.message.orEmpty().contains("expected WAL"))
+        }
+        verify(this@run, times(4)).closeV2(DB)
+        verify(this@run, times(4)).finalize(JOURNAL_STATEMENT)
+    }
+
+    @Test
+    fun missingJournalModeResultClosesTheFailedConnection(): Unit = sqlite.run {
+        stubJournalModeResult("wal")
+        whenever(step(JOURNAL_STATEMENT)) doReturn SQL_DONE
+        assertFailsWith<SQLException> {
+            SQLConnection(
+                "journal.db", this, databaseConfiguration.copy(journalMode = SQLiteJournalMode.WAL),
+                SQL_OPEN_READWRITE, CommonThreadLocalRandom, null
+            )
+        }
+        verify(this@run, never()).columnText(JOURNAL_STATEMENT, 0)
+        verify(this@run).closeV2(DB)
+    }
+
+    @Test
+    fun memoryDatabaseStillVerifiesOffMode(): Unit = sqlite.run {
+        stubJournalModeResult("memory")
+        assertFailsWith<SQLException> {
+            SQLConnection(
+                ":memory:", this, databaseConfiguration.copy(journalMode = SQLiteJournalMode.OFF),
+                SQL_OPEN_READWRITE, CommonThreadLocalRandom, null
+            )
+        }
+        verify(this@run).closeV2(DB)
+    }
+
+    private fun stubJournalModeResult(actual: String?) {
+        whenever(sqlite.prepareV2(any<Long>(), any<String>(), any<LongArray>())) doAnswer {
+            it.getArgument<LongArray>(2)[0] = JOURNAL_STATEMENT
+            SQL_OK
+        }
+        whenever(sqlite.step(JOURNAL_STATEMENT)) doReturn SQL_ROW
+        whenever(sqlite.columnText(JOURNAL_STATEMENT, 0)) doReturn actual
     }
 
     @Test
@@ -1292,5 +1356,6 @@ internal class SQLConnectionTest {
 
     private companion object {
         const val DB = 1L
+        const val JOURNAL_STATEMENT = 2L
     }
 }
