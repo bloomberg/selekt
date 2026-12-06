@@ -84,9 +84,10 @@ private object SharedSqlBuilder {
 /**
  * The use of ThreadLocal underpins [SQLDatabase]'s thread-safety.
  *
- * A thread can acquire at most one connection session per database instance. Sessions hold at most one connection at any
- * given time, and exclusively. Sessions control all access to a database's connections and each session is thread-bound.
- * This prevents two threads from ever sharing a single connection.
+ * A thread selects one session per database instance, and each physical connection is borrowed exclusively.
+ * A session can retain a reader for an open cursor while a write operation borrows the primary connection.
+ * Thread-local sessions confine these leases to the calling thread; callers using explicitly owned sessions must
+ * serialize access.
  *
  * Parameters marked [TrustedSql] become part of SQL syntax. They must contain only application-controlled SQL; pass
  * external values through the corresponding bind-argument parameters.
@@ -570,7 +571,11 @@ class SQLDatabase(
         cancellationSignal
     )
 
-    /** Retains the primary connection while [block] runs and until any returned streaming cursor is closed. */
+    /**
+     * Retains the primary connection while [block] runs and until any returned streaming cursor is closed.
+     * An existing reader cursor keeps its own lease when an auto-commit operation acquires the primary connection.
+     * Active transactions continue using their retained connection.
+     */
     @JvmSynthetic
     fun <T> withPrimaryConnection(block: SQLDatabase.() -> T): T = pledge {
         session().execute(primary = true) { block() }

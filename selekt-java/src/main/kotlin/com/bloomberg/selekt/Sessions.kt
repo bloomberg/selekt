@@ -19,6 +19,7 @@ package com.bloomberg.selekt
 import com.bloomberg.selekt.exceptions.SelektSQLException
 import com.bloomberg.selekt.pools.IPooledObject
 import com.bloomberg.selekt.pools.TieredObjectPool
+import java.util.IdentityHashMap
 import javax.annotation.concurrent.NotThreadSafe
 
 internal typealias SQLExecutorPool = TieredObjectPool<String, CloseableSQLExecutor>
@@ -131,6 +132,10 @@ internal class SQLSession(
 ) : Session<String, CloseableSQLExecutor>(pool, beforePrimaryConnectionAccess), ISQLTransactor {
     private val state = SQLSessionState()
 
+    // The transaction's permit keeps the current executor retained, and every request must reuse it until the end.
+    override val canAcquirePrimary: Boolean
+        get() = !inTransaction
+
     override fun beginDeferredTransaction() = begin(SQLiteTransactionMode.DEFERRED, null)
 
     fun beginReadOnlyTransaction() = begin(SQLiteTransactionMode.DEFERRED, null, primary = false)
@@ -193,13 +198,13 @@ internal class SQLSession(
                 if (signal != null) {
                     runCatching { executor.setProgressHandler(0, null) }
                 }
-                release()
+                release(executor)
             }
         }.getOrElse {
             if (signal != null) {
                 runCatching { executor.setProgressHandler(0, null) }
             }
-            release()
+            release(executor)
             if (signal?.isCancelled == true && (it as? SelektSQLException)?.code == SQL_INTERRUPT) {
                 throw OperationCancelledException("Operation was cancelled.")
             }
@@ -212,7 +217,7 @@ internal class SQLSession(
         return runCatching {
             executor to executor.prepareForRawStatement(sql)
         }.getOrElse {
-            release()
+            release(executor)
             throw it
         }
     }
@@ -221,7 +226,7 @@ internal class SQLSession(
         try {
             executor.releaseRawStatement(statement)
         } finally {
-            release()
+            release(executor)
         }
     }
 
@@ -547,8 +552,16 @@ internal open class Session<K : Any, T : IPooledObject<K>>(
     private val pool: TieredObjectPool<K, T>,
     private val beforePrimaryObjectAccess: () -> Unit = {}
 ) {
+    // Null iff no leases remain; otherwise selects a retained executor for non-primary requests.
     private var obj: T? = null
-    protected var retainCount = 0
+    private var primaryObject: T? = null
+    private val retainedObjects = IdentityHashMap<T, Int>()
+
+    protected val retainCount: Int
+        get() = retainedObjects[obj] ?: 0
+
+    protected open val canAcquirePrimary: Boolean
+        get() = true
 
     inline fun <R> execute(
         primary: Boolean,
@@ -558,7 +571,7 @@ internal open class Session<K : Any, T : IPooledObject<K>>(
         try {
             block(this)
         } finally {
-            release()
+            release(this)
         }
     }
 
@@ -569,7 +582,7 @@ internal open class Session<K : Any, T : IPooledObject<K>>(
         try {
             block(this)
         } finally {
-            release()
+            release(this)
         }
     }
 
@@ -591,7 +604,31 @@ internal open class Session<K : Any, T : IPooledObject<K>>(
         retain(true, key, permits)
     }
 
-    protected fun release(permits: Int = 1) = obj!!.release(permits)
+    protected fun release(permits: Int = 1) = release(obj!!, permits)
+
+    protected fun release(executor: T, permits: Int = 1) {
+        val remaining = checkNotNull(retainedObjects[executor]) - permits
+        check(remaining >= 0) { "Cannot release more permits than were retained." }
+        if (remaining > 0) {
+            retainedObjects[executor] = remaining
+        } else {
+            retainedObjects.remove(executor)
+            if (primaryObject === executor) {
+                primaryObject = null
+            }
+            if (obj === executor) {
+                // At most one reader and the primary are retained, so at most one executor remains.
+                obj = retainedObjects.keys.firstOrNull()
+            }
+            runCatching(executor::onReturned).exceptionOrNull()?.let { failure ->
+                // The lease is already detached. Discard once; never return an executor whose cleanup failed.
+                runCatching { pool.discardObject(executor) }.exceptionOrNull()?.let(failure::addSuppressed)
+                throw failure
+            }
+            // A failed return may already have transferred ownership to the pool; never retry or discard here.
+            pool.returnObject(executor)
+        }
+    }
 
     private fun retain(primary: Boolean, permits: Int = 1) = retain(primary, permits) { pool.borrowObject() }
 
@@ -599,27 +636,25 @@ internal open class Session<K : Any, T : IPooledObject<K>>(
         primary: Boolean,
         permits: Int,
         block: () -> T
-    ) = (obj ?: (if (primary) {
-        beforePrimaryObjectAccess()
-        pool.borrowPrimaryObject()
-    } else {
-        block()
-    }).also {
-        obj = it
-        it.onBorrowed()
-    }).also {
-        retainCount += permits
-    }
-
-    private fun T.release(permits: Int) {
-        retainCount -= permits
-        if (retainCount == 0) {
-            runCatching(::onReturned).exceptionOrNull()?.let { failure ->
-                obj = null
-                runCatching { pool.discardObject(this) }.exceptionOrNull()?.let(failure::addSuppressed)
+    ): T {
+        // Active transactions reuse obj even for primary requests; a read-only begin also reuses a retained writer.
+        val current = if (primary && canAcquirePrimary) { primaryObject } else { obj }
+        val executor = current ?: (if (primary) {
+            beforePrimaryObjectAccess()
+            pool.borrowPrimaryObject()
+        } else {
+            block()
+        }).also { borrowed ->
+            runCatching(borrowed::onBorrowed).exceptionOrNull()?.let { failure ->
+                runCatching { pool.discardObject(borrowed) }.exceptionOrNull()?.let(failure::addSuppressed)
                 throw failure
             }
-            pool.returnObject(this).also { obj = null }
+            if (primary || borrowed.isPrimary) {
+                primaryObject = borrowed
+            }
         }
+        obj = executor
+        retainedObjects[executor] = (retainedObjects[executor] ?: 0) + permits
+        return executor
     }
 }
