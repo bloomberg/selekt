@@ -10,6 +10,7 @@ Change Log
 * Bound JDBC primary connection waits by the busy timeout.
 * SQLCipher 4.22.0.
 * Support boxed numeric, BigDecimal and temporal targets in JDBC getObject.
+* Route JDBC SQL transaction commands through the managed session.
 
 ## Version 1.7.6
 

@@ -54,12 +54,21 @@ private fun String.leadingTokenIndex(startIndex: Int = 0, skipEmptyStatements: B
     var index = startIndex
     while (index < length) {
         index = when {
-            this[index] in " \t\n\r\u000C\uFEFF" -> index + 1
+            this[index] in " \t\n\r\u000C" -> indexAfterWhitespace(index + 1)
+            this[index] == '\uFEFF' -> index + 1
             skipEmptyStatements && this[index] == ';' -> index + 1
             startsWith("--", index) -> indexAfterLineComment(index + 2)
             startsWith("/*", index) -> indexAfterBlockComment(index + 2)
             else -> return index
         }
+    }
+    return index
+}
+
+private fun String.indexAfterWhitespace(startIndex: Int): Int {
+    var index = startIndex
+    while (index < length && (this[index] == ' ' || this[index] in '\t'..'\r')) {
+        ++index
     }
     return index
 }
@@ -86,6 +95,28 @@ private fun String.tokenEqualsAt(index: Int, token: String): Boolean {
 // SQLite accepts non-ASCII UTF-8 bytes in identifiers, including an embedded byte-order mark.
 private fun Char.isSqliteIdentifierCharacter(): Boolean =
     this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9' || this in "_$" || this >= '\u0080'
+
+internal fun String.isTransactionControl(): Boolean {
+    val index = leadingTokenIndex()
+    if (index == length) {
+        return false
+    }
+    return when (this[index].uppercaseChar()) {
+        'B' -> tokenEqualsAt(index, "BEGIN")
+        'C' -> tokenEqualsAt(index, "COMMIT")
+        'E' -> tokenEqualsAt(index, "END")
+        'R' -> tokenEqualsAt(index, "ROLLBACK") || tokenEqualsAt(index, "RELEASE")
+        'S' -> tokenEqualsAt(index, "SAVEPOINT")
+        else -> false
+    }
+}
+
+internal fun SQLDatabase.checkTransactionBegin(sql: String) {
+    // The core transaction API nests with savepoints; SQL BEGIN must retain SQLite's rejection of nesting.
+    if (sql.tokenEqualsAt(sql.leadingTokenIndex(), "BEGIN") && inTransaction) {
+        throw SQLException("cannot start a transaction within a transaction", "25000")
+    }
+}
 
 internal fun String.isSchemaAttachmentControl(): Boolean {
     val index = leadingTokenIndex()
@@ -313,6 +344,9 @@ open class JdbcStatement internal constructor(
 
     override fun executeQuery(sql: String): ResultSet {
         checkClosed()
+        if (sql.isTransactionControl()) {
+            throw SQLException("Transaction control does not return a ResultSet")
+        }
         try {
             closeCurrentResultSet()
             val signal = activateCancellationSignal()
@@ -361,6 +395,10 @@ open class JdbcStatement internal constructor(
 
     override fun execute(sql: String): Boolean {
         checkClosed()
+        if (sql.isTransactionControl()) {
+            executeUpdate(sql)
+            return false
+        }
         closeCurrentResultSet()
         val signal = activateCancellationSignal()
         var signalHandedOff = false
@@ -500,7 +538,12 @@ open class JdbcStatement internal constructor(
     private fun executeUpdate(sql: String, statement: ISQLStatement): Int {
         checkClosed()
         return try {
-            if (statement.isReadOnly) {
+            if (sql.isTransactionControl()) {
+                database.checkTransactionBegin(sql)
+                statement.execute()
+                lastGeneratedKey = -1L
+                statementState.updateCount = 0
+            } else if (statement.isReadOnly) {
                 lastGeneratedKey = -1L
                 statementState.updateCount = 0
             } else {
@@ -742,8 +785,13 @@ open class JdbcStatement internal constructor(
     }
 
     private fun validateBatchSql(sql: String) {
-        if (sql.isWalCheckpoint()) {
-            throw SQLException("Checkpoints are not allowed in batch execution")
+        val unsupported = when {
+            sql.isTransactionControl() -> "Transaction control is not allowed in batch execution"
+            sql.isWalCheckpoint() -> "Checkpoints are not allowed in batch execution"
+            else -> null
+        }
+        if (unsupported != null) {
+            throw SQLException(unsupported)
         }
         database.compileStatement(sql).use {
             if (it.isReadOnly) {
