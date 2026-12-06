@@ -33,6 +33,7 @@ import java.sql.SQLException
 import java.sql.SQLFeatureNotSupportedException
 import java.sql.SQLWarning
 import java.util.Properties
+import java.util.SortedSet
 import java.util.logging.Logger as JulLogger
 import kotlin.concurrent.thread
 import org.slf4j.Logger
@@ -41,6 +42,24 @@ import org.slf4j.LoggerFactory
 internal const val DEFAULT_JDBC_CURSOR_WINDOW_SIZE = 1024
 internal const val DEFAULT_JDBC_CURSOR_WINDOW_BYTE_SIZE = DatabaseConfiguration.JVM_DEFAULT_CURSOR_WINDOW_BYTE_SIZE
 internal const val DEFAULT_JDBC_POOL_SIZE = 4
+
+private const val PROPERTY_POOL_SIZE = "poolSize"
+private const val PROPERTY_BUSY_TIMEOUT = "busyTimeout"
+private const val PROPERTY_BORROW_WAIT_TIMEOUT = "borrowWaitTimeoutMillis"
+private const val PROPERTY_PAGE_CACHE_SIZE_KIB = "pageCacheSizeKiB"
+private const val PROPERTY_MMAP_SIZE_BYTES = "mmapSizeBytes"
+private const val PROPERTY_CURSOR_WINDOW_SIZE = "cursorWindowSize"
+private const val PROPERTY_CURSOR_WINDOW_BYTE_SIZE = "cursorWindowByteSize"
+private const val PROPERTY_JOURNAL_MODE = "journalMode"
+private const val PROPERTY_FOREIGN_KEYS = "foreignKeys"
+
+internal val SUPPORTED_JDBC_PROPERTIES: Set<String> = setOf(
+    PROPERTY_POOL_SIZE, PROPERTY_BORROW_WAIT_TIMEOUT, PROPERTY_BUSY_TIMEOUT, PROPERTY_PAGE_CACHE_SIZE_KIB,
+    PROPERTY_MMAP_SIZE_BYTES, PROPERTY_CURSOR_WINDOW_SIZE, PROPERTY_CURSOR_WINDOW_BYTE_SIZE,
+    PROPERTY_JOURNAL_MODE, PROPERTY_FOREIGN_KEYS
+)
+
+private val SQLITE_URI_PROPERTIES = setOf("mode", "cache", "immutable", "nolock", "psow", "vfs", "modeof", "8_3_names")
 
 /**
  * Supports the URL format: jdbc:sqlite:path/to/database.sqlite[?properties]. SQLite `file:` URIs retain their
@@ -82,6 +101,10 @@ internal const val DEFAULT_JDBC_POOL_SIZE = 4
  * Transactions belong to the JDBC connection and support sequential handoff between threads.
  * Competing logical connections on the transaction's active thread are rejected to avoid a writer-pool deadlock.
  *
+ * Unrecognised URL and Properties names produce SQLWarning entries and log warnings without their values.
+ * Xerial-style property aliases are not applied; use the supported camel-case names listed above.
+ * The foreignKeys default remains true.
+ *
  * A private in-memory database is released when its final JDBC connection closes. Use an explicitly
  * owned [SelektDataSource] to retain an in-memory database between connections.
  *
@@ -107,15 +130,6 @@ class SelektDriver : Driver {
         val PATCH_VERSION: Int get() = SelektVersion.patchVersion
 
         private const val PROPERTY_KEY = "key"
-        private const val PROPERTY_POOL_SIZE = "poolSize"
-        private const val PROPERTY_BUSY_TIMEOUT = "busyTimeout"
-        private const val PROPERTY_BORROW_WAIT_TIMEOUT = "borrowWaitTimeoutMillis"
-        private const val PROPERTY_PAGE_CACHE_SIZE_KIB = "pageCacheSizeKiB"
-        private const val PROPERTY_MMAP_SIZE_BYTES = "mmapSizeBytes"
-        private const val PROPERTY_CURSOR_WINDOW_SIZE = "cursorWindowSize"
-        private const val PROPERTY_CURSOR_WINDOW_BYTE_SIZE = "cursorWindowByteSize"
-        private const val PROPERTY_JOURNAL_MODE = "journalMode"
-        private const val PROPERTY_FOREIGN_KEYS = "foreignKeys"
 
         private const val ENCRYPTION_KEY_UNSUPPORTED_MESSAGE =
             "Encryption keys are not supported by SelektDriver because JDBC URLs and Properties use " +
@@ -153,10 +167,10 @@ class SelektDriver : Driver {
             val sharedDatabase = getOrCreateDatabase(connectionURL, mergedProperties)
             runCatching {
                 JdbcConnection(sharedDatabase, connectionURL, mergedProperties).also {
-                    warnAboutUnknownUrlProperties(
+                    warnAboutUnknownProperties(
                         it,
                         connectionURL,
-                        getPropertyInfo(url, info).map { property -> property.name }
+                        info
                     )
                 }
             }.getOrElse {
@@ -394,17 +408,51 @@ internal fun Properties.getBorrowWaitTimeoutProperty(defaultValue: Long): Long =
         parsed
     } ?: defaultValue
 
-internal fun warnAboutUnknownUrlProperties(
+internal fun warnAboutUnknownProperties(
     connection: JdbcConnection,
     url: ConnectionURL,
-    supportedProperties: Collection<String>
+    additionalProperties: Properties? = null
 ) {
-    val supported = supportedProperties.toMutableSet()
-    if (url.databasePath.startsWith("file:")) {
-        supported.addAll(listOf("mode", "cache", "immutable", "nolock", "psow", "vfs", "modeof", "8_3_names"))
+    var unknown: SortedSet<String>? = null
+    val isFileUri = url.databasePath.startsWith("file:")
+    for (name in url.properties.keys) {
+        unknown = collectUnknownProperty(unknown, name, isFileUri)
     }
-    url.properties.stringPropertyNames().filterNot(supported::contains).sorted().forEach { name ->
-        connection.addWarning(SQLWarning("Unrecognised JDBC URL property '$name'; it may be ignored"))
-        LoggerFactory.getLogger(SelektDriver::class.java).warn("Unrecognised JDBC URL property '{}'", name)
+    if (additionalProperties != null) {
+        // Include inherited String properties without assuming that callers only use String keys/values.
+        for (name in additionalProperties.stringPropertyNames()) {
+            unknown = collectUnknownProperty(unknown, name)
+        }
+        for (name in additionalProperties.keys) {
+            unknown = collectUnknownProperty(unknown, name)
+        }
+    }
+    for (name in unknown ?: return) {
+        val advice = when (name) {
+            "journal_mode" -> "use 'journalMode' instead"
+            "busy_timeout" -> "use 'busyTimeout' instead"
+            "foreign_keys" -> "use 'foreignKeys' instead"
+            else -> "it may be ignored"
+        }
+        val message = "Unrecognised JDBC property '$name'; $advice"
+        connection.addWarning(SQLWarning(message))
+        LoggerFactory.getLogger(SelektDriver::class.java).warn("{}", message)
+    }
+}
+
+private fun collectUnknownProperty(
+    names: SortedSet<String>?,
+    name: Any,
+    allowUriProperties: Boolean = false
+): SortedSet<String>? {
+    if (name !is String) {
+        return names
+    }
+    return if (name in SUPPORTED_JDBC_PROPERTIES || allowUriProperties && name in SQLITE_URI_PROPERTIES) {
+        names
+    } else {
+        val result = names ?: sortedSetOf()
+        result.add(name)
+        result
     }
 }
