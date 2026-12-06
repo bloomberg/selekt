@@ -743,29 +743,105 @@ internal class JdbcResultSet(
 
     override fun getObject(columnLabel: String): Any? = getObject(findColumn(columnLabel))
 
+    /**
+     * Preserves SQL NULL and supports primitive and boxed numeric targets. Numeric text is parsed for the requested
+     * primitive or wrapper type. Native floating-point values are truncated toward zero for integral targets;
+     * out-of-range and other failed conversions use SQLState `22018`. Conversions use the already-read column value.
+     */
     override fun <T> getObject(columnIndex: Int, type: Class<T>): T? {
-        val value = getObject(columnIndex)
-        @Suppress("UNCHECKED_CAST")
-        return when {
-            value == null || wasNull -> null as T?
-            type.isInstance(value) -> value as T
-            type == String::class.java -> value.toString() as T
-            type == Int::class.java && value is Number -> value.toInt() as T
-            type == Long::class.java && value is Number -> value.toLong() as T
-            type == Double::class.java && value is Number -> value.toDouble() as T
-            type == Float::class.java && value is Number -> value.toFloat() as T
-            type == Boolean::class.java -> when (value) {
-                is Boolean -> value
-                is Number -> value.toLong() != 0L
-                is String -> value.equals("true", ignoreCase = true) || value == "1"
-                else -> false
-            } as T
-            type == LocalDate::class.java && value is String -> LocalDate.parse(value) as T
-            type == LocalTime::class.java && value is String -> LocalTime.parse(value) as T
-            type == LocalDateTime::class.java && value is String -> LocalDateTime.parse(value) as T
-            else -> throw SQLException("Cannot convert ${value.javaClass.name} to ${type.name}")
+        val value = getObject(columnIndex) ?: return null
+        return try {
+            val converted = when {
+                type.isInstance(value) -> value
+                type == String::class.java -> value.toString()
+                type == BigDecimal::class.java -> decimalObject(value)
+                else -> numericObject(value, type) ?: temporalObject(value, type)
+            } ?: cannotConvertObject(value, type)
+            @Suppress("UNCHECKED_CAST")
+            converted as T
+        } catch (e: SQLException) {
+            // The column has already been read; failures here describe conversion to the requested Java type.
+            throw if (e.sqlState == "22018") {
+                e
+            } else {
+                objectConversionException(value, type, e)
+            }
+        } catch (e: RuntimeException) {
+            throw SQLExceptionMapper.mapException(objectConversionException(value, type, e))
         }
     }
+
+    private fun numericObject(value: Any, type: Class<*>): Any? = when (type) {
+        Byte::class.java, Byte::class.javaObjectType ->
+            integralValue(value, Byte.MIN_VALUE.toLong(), Byte.MAX_VALUE.toLong())?.toByte()
+        Short::class.java, Short::class.javaObjectType ->
+            integralValue(value, Short.MIN_VALUE.toLong(), Short.MAX_VALUE.toLong())?.toShort()
+        Int::class.java, Int::class.javaObjectType ->
+            integralValue(value, Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())?.toInt()
+        Long::class.java, Long::class.javaObjectType -> integralValue(value, Long.MIN_VALUE, Long.MAX_VALUE)
+        Double::class.java, Double::class.javaObjectType -> numericValue(value, Number::toDouble, String::toDouble)
+        Float::class.java, Float::class.javaObjectType -> numericValue(value, Number::toFloat, String::toFloat)
+        Boolean::class.java, Boolean::class.javaObjectType -> TypeMapping.convertFromSQLite(value, Types.BOOLEAN)
+        else -> null
+    }
+
+    private fun integralValue(value: Any, minimum: Long, maximum: Long): Long? {
+        val converted = when (value) {
+            is Long -> value
+            is Double -> {
+                // Long.MAX_VALUE rounds up to 2^63 as a Double, so the upper bound is exclusive.
+                require(value.isFinite() && value >= Long.MIN_VALUE.toDouble() && value < -Long.MIN_VALUE.toDouble()) {
+                    "Numeric value outside Long range"
+                }
+                value.toLong()
+            }
+            is String -> value.toLong()
+            else -> return null
+        }
+        require(converted in minimum..maximum) { "Numeric value outside target range" }
+        return converted
+    }
+
+    private inline fun <T : Number> numericValue(
+        value: Any,
+        number: (Number) -> T,
+        text: (String) -> T
+    ): T? = when (value) {
+        is Number -> number(value)
+        is String -> text(value)
+        else -> null
+    }
+
+    private fun decimalObject(value: Any): BigDecimal? = when (value) {
+        is Long -> BigDecimal.valueOf(value)
+        is Double -> BigDecimal.valueOf(value)
+        is String -> BigDecimal(value)
+        else -> null
+    }
+
+    private fun temporalObject(value: Any, type: Class<*>): Any? = when (type) {
+        Date::class.java -> TypeMapping.convertFromSQLite(value, Types.DATE)
+        Time::class.java -> TypeMapping.convertFromSQLite(value, Types.TIME)
+        Timestamp::class.java -> TypeMapping.convertFromSQLite(value, Types.TIMESTAMP)
+        LocalDate::class.java -> parseLocalDate(value.toString())
+        LocalTime::class.java -> LocalTime.parse(value.toString())
+        LocalDateTime::class.java -> parseLocalDateTime(value.toString())
+        else -> null
+    }
+
+    private fun parseLocalDate(value: String): LocalDate = if ('T' in value || ' ' in value) {
+        parseLocalDateTime(value).toLocalDate()
+    } else {
+        LocalDate.parse(value)
+    }
+
+    private fun parseLocalDateTime(value: String): LocalDateTime = LocalDateTime.parse(value.replaceFirst(' ', 'T'))
+
+    private fun cannotConvertObject(value: Any, type: Class<*>): Nothing =
+        throw objectConversionException(value, type)
+
+    private fun objectConversionException(value: Any, type: Class<*>, cause: Throwable? = null): SQLException =
+        SQLException("Cannot convert ${value.javaClass.name} to ${type.name}", "22018", cause)
 
     override fun <T> getObject(columnLabel: String, type: Class<T>): T? = getObject(findColumn(columnLabel), type)
 
