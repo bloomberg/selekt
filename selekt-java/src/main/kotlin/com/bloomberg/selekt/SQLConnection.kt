@@ -36,6 +36,8 @@ private const val CURSOR_FIXED_VALUE_BYTES = 8L
 private const val MAX_UTF16_BYTES_PER_UTF8_BYTE = 2L
 
 /**
+ * @param isPrimary the logical pool role, independent of read-only access. Pool factories must set this explicitly,
+ * including `true` for a read-only primary; the flags-based default supports direct construction.
  * @since 0.12.1
  */
 @NotThreadSafe
@@ -47,6 +49,7 @@ internal class SQLConnection(
     flags: Int,
     private val random: IRandom,
     key: DatabaseKey?,
+    override val isPrimary: Boolean = SQL_OPEN_READONLY and flags == 0,
     private val progressHandlerSetting: () -> ProgressHandlerSetting? = { null }
 ) : CloseableSQLExecutor {
     private val databaseHandle = sqlite.open(path, flags)
@@ -69,8 +72,6 @@ internal class SQLConnection(
         get() = sqlite.getAutocommit(databaseHandle) != 0
 
     override val isReadOnly = SQL_OPEN_READONLY and flags != 0
-
-    override val isPrimary = !isReadOnly
 
     // Guarded by and exclusively used by the pool.
     override var tag = false

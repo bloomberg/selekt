@@ -19,6 +19,7 @@ package com.bloomberg.selekt.jdbc.util
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.sql.SQLException
+import java.sql.SQLFeatureNotSupportedException
 import java.util.Properties
 
 /**
@@ -41,9 +42,17 @@ internal class ConnectionURL private constructor(
     val properties: Properties
 ) {
     val isInMemoryDatabase: Boolean
-        get() = databasePath == ":memory:" || databasePath == "file::memory:"
+        get() = databasePath == ":memory:" || databasePath.startsWith(SQLITE_FILE_URI_PREFIX) && (
+            decodeSQLiteUriComponent(
+                databasePath.substringBefore('#').substringBefore('?').removePrefix(SQLITE_FILE_URI_PREFIX)
+            ) == ":memory:" || sqliteUriProperty(databasePath, "mode") == "memory"
+            )
+
+    val isReadOnly: Boolean
+        get() = databasePath.startsWith(SQLITE_FILE_URI_PREFIX) && sqliteUriProperty(databasePath, "mode") == "ro"
 
     companion object {
+        private const val SQLITE_FILE_URI_PREFIX = "file:"
         private const val JDBC_PREFIX = "jdbc:"
         private const val SELEKT_SUBPROTOCOL = "sqlite:"
         private const val FULL_PREFIX = "$JDBC_PREFIX$SELEKT_SUBPROTOCOL"
@@ -70,7 +79,7 @@ internal class ConnectionURL private constructor(
         )
 
         fun containsEncryptionKey(url: String): Boolean = rawPropertyNames(url).any { rawName ->
-            runCatching { normalizePropertyName(rawName) }
+            runCatching { normalizePropertyName(rawName, url.startsWith("$FULL_PREFIX$SQLITE_FILE_URI_PREFIX")) }
                 .getOrNull()
                 ?.equals(PROPERTY_KEY, ignoreCase = true) == true
         }
@@ -87,16 +96,25 @@ internal class ConnectionURL private constructor(
                     ConnectionURL(first, second)
                 }
             }.getOrElse {
-                throw SQLException("Failed to parse JDBC URL", it)
+                throw if (it is SQLFeatureNotSupportedException) {
+                    it
+                } else {
+                    SQLException("Failed to parse JDBC URL", it)
+                }
             }
         }
 
         private fun rawPropertyNames(url: String): Sequence<String> {
-            val queryStart = url.indexOf('?')
-            if (queryStart == -1 || queryStart == url.lastIndex) {
+            val visible = if (url.startsWith("$FULL_PREFIX$SQLITE_FILE_URI_PREFIX")) {
+                url.substringBefore('#')
+            } else {
+                url
+            }
+            val queryStart = visible.indexOf('?')
+            if (queryStart == -1 || queryStart == visible.lastIndex) {
                 return emptySequence()
             }
-            return url.substring(queryStart + 1)
+            return visible.substring(queryStart + 1)
                 .splitToSequence('&')
                 .mapNotNull { parameter ->
                     val separator = parameter.indexOf('=')
@@ -120,38 +138,93 @@ internal class ConnectionURL private constructor(
         }
 
         private fun parsePathAndProperties(urlPart: String): Pair<String, Properties> {
-            val questionMarkIndex = urlPart.indexOf('?')
+            val sqliteUri = urlPart.startsWith(SQLITE_FILE_URI_PREFIX)
+            val visible = if (sqliteUri) { urlPart.substringBefore('#') } else { urlPart }
+            val questionMarkIndex = visible.indexOf('?')
             val databasePath = if (questionMarkIndex == -1) {
-                urlPart
+                visible
             } else {
-                urlPart.substring(0, questionMarkIndex)
+                visible.substring(0, questionMarkIndex)
             }
             require(databasePath.isNotBlank()) { "Database path cannot be empty" }
-            val properties = Properties()
-            if (questionMarkIndex != -1 && questionMarkIndex < urlPart.length - 1) {
-                val queryString = urlPart.substring(questionMarkIndex + 1)
-                parseQueryString(queryString, properties)
+            if (databasePath.startsWith(":resource:")) {
+                throw SQLFeatureNotSupportedException("Classpath resource JDBC URLs are not supported", "0A000")
             }
-            return databasePath to properties
+            if (urlPart.startsWith(SQLITE_FILE_URI_PREFIX)) {
+                rejectDuplicateModeParameters(urlPart)
+            }
+            val properties = Properties()
+            if (questionMarkIndex != -1 && questionMarkIndex < visible.length - 1) {
+                parseQueryString(visible.substring(questionMarkIndex + 1), properties, sqliteUri)
+            }
+            return (if (urlPart.startsWith(SQLITE_FILE_URI_PREFIX)) { urlPart } else { databasePath }) to properties
         }
 
-        private fun parseQueryString(queryString: String, properties: Properties) {
+        private fun rejectDuplicateModeParameters(path: String) {
+            val modeCount = path.substringBefore('#').substringAfter('?', "")
+                .splitToSequence('&')
+                .count { decodeSQLiteUriComponent(it.substringBefore('=')) == "mode" }
+            if (modeCount > 1) {
+                throw SQLFeatureNotSupportedException("Duplicate SQLite URI mode parameters are not supported", "0A000")
+            }
+        }
+
+        private fun sqliteUriProperty(path: String, name: String): String? = path.substringBefore('#')
+            .substringAfter('?', "").splitToSequence('&').mapNotNull { parameter ->
+                val separator = parameter.indexOf('=')
+                if (separator > 0) {
+                    decodeSQLiteUriComponent(parameter.substring(0, separator)) to
+                        decodeSQLiteUriComponent(parameter.substring(separator + 1))
+                } else {
+                    null
+                }
+            }.lastOrNull { it.first == name }?.second
+
+        private fun decodeSQLiteUriComponent(value: String): String {
+            // SQLite accepts literal malformed escapes and '+'; URLDecoder uses stricter form rules.
+            val escaped = buildString(value.length) {
+                value.forEachIndexed { index, character ->
+                    when {
+                        character == '+' -> append("%2B")
+                        character == '%' && !(value.getOrNull(index + 1).isAsciiHexDigit() &&
+                            value.getOrNull(index + 2).isAsciiHexDigit()) -> append("%25")
+                        else -> append(character)
+                    }
+                }
+            }
+            return URLDecoder.decode(escaped, Charsets.UTF_8).substringBefore('\u0000')
+        }
+
+        private fun Char?.isAsciiHexDigit(): Boolean =
+            this != null && (this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F')
+
+        private fun parseQueryString(queryString: String, properties: Properties, sqliteUri: Boolean) {
             queryString.split('&').forEach { param ->
                 val index = param.indexOf('=')
                 if (index != -1) {
-                    val rawKey = param.substring(0, index).trim()
-                    if (rawKey.isNotEmpty()) {
+                    val key = normalizePropertyName(param.substring(0, index).trim(), sqliteUri)
+                    if (key.isNotEmpty()) {
                         properties.setProperty(
-                            normalizePropertyName(rawKey),
-                            URLDecoder.decode(param.substring(index + 1).trim(), Charsets.UTF_8)
+                            key,
+                            param.substring(index + 1).trim().let {
+                                if (sqliteUri) {
+                                    decodeSQLiteUriComponent(it)
+                                } else {
+                                    URLDecoder.decode(it, Charsets.UTF_8)
+                                }
+                            }
                         )
                     }
                 }
             }
         }
 
-        private fun normalizePropertyName(name: String): String {
-            val decodedName = URLDecoder.decode(name, Charsets.UTF_8).trim()
+        private fun normalizePropertyName(name: String, sqliteUri: Boolean = false): String {
+            val decodedName = if (sqliteUri) {
+                decodeSQLiteUriComponent(name).trim()
+            } else {
+                URLDecoder.decode(name, Charsets.UTF_8).trim()
+            }
             return if (decodedName.equals(PROPERTY_KEY, ignoreCase = true)) {
                 PROPERTY_KEY
             } else {
@@ -184,14 +257,33 @@ internal class ConnectionURL private constructor(
         defaultValue: Int = 0
     ): Int = (properties.getProperty(key) ?: return defaultValue).toInt()
 
-    override fun toString(): String = "$FULL_PREFIX$databasePath" +
-        "${if (properties.isNotEmpty()) { "?" } else { "" } }${propertiesToQueryString()}"
+    override fun toString(): String = if (databasePath.startsWith(SQLITE_FILE_URI_PREFIX)) {
+        val uri = databasePath.substringBefore('#')
+        val queryStart = uri.indexOf('?')
+        if (queryStart == -1) {
+            "$FULL_PREFIX$uri"
+        } else {
+            "$FULL_PREFIX${uri.substring(0, queryStart + 1)}" +
+                uri.substring(queryStart + 1).split('&').joinToString("&") { parameter ->
+                    val name = parameter.substringBefore('=')
+                    if ('=' in parameter && isSensitivePropertyName(decodeSQLiteUriComponent(name))) {
+                        "$name=***"
+                    } else {
+                        parameter
+                    }
+                }
+        }
+    } else {
+        "$FULL_PREFIX$databasePath" +
+            "${if (properties.isNotEmpty()) { "?" } else { "" } }${propertiesToQueryString()}"
+    }
 
     private fun propertiesToQueryString(): String = properties.entries.joinToString("&") { (key, value) ->
-        if (isSensitivePropertyName(key as String)) {
-            "$key=***"
+        val name = URLEncoder.encode(key as String, "UTF-8")
+        if (isSensitivePropertyName(key)) {
+            "$name=***"
         } else {
-            "$key=${URLEncoder.encode(value.toString(), "UTF-8")}"
+            "$name=${URLEncoder.encode(value.toString(), "UTF-8")}"
         }
     }
 }
