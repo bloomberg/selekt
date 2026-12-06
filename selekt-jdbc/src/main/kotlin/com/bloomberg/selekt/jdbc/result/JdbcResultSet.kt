@@ -640,7 +640,7 @@ internal class JdbcResultSet(
 
     override fun findColumn(columnLabel: String): Int {
         checkClosed()
-        when (val index = cursor.columnIndex(columnLabel)) {
+        when (val index = cursor.columnNames().indexOfFirst { it.equals(columnLabel, ignoreCase = true) }) {
             -1 -> throw SQLException("Column '$columnLabel' not found")
             else -> return index + 1
         }
