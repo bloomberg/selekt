@@ -134,8 +134,8 @@ internal class JdbcConcurrentConnectionTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = [0, 1, 2])
-    fun generatedKeyPositionReadsShareTheConnectionLock(operation: Int) {
+    @ValueSource(ints = [0, 1, 2, 3])
+    fun generatedKeyStateReadsShareTheConnectionLock(operation: Int) {
         val connection = assertNotNull(SelektDriver().connect("jdbc:sqlite:${directory.resolve("state.db")}", Properties())) as JdbcConnection
         connection.use {
             connection.createStatement().use { statement ->
@@ -146,7 +146,8 @@ internal class JdbcConcurrentConnectionTest {
                         when (operation) {
                             0 -> keys.isBeforeFirst
                             1 -> keys.isAfterLast
-                            else -> keys.row
+                            2 -> keys.row
+                            else -> keys.metaData
                         }
                     }
                 }
