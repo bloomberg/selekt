@@ -87,6 +87,11 @@ private fun String.tokenEqualsAt(index: Int, token: String): Boolean {
 private fun Char.isSqliteIdentifierCharacter(): Boolean =
     this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9' || this in "_$" || this >= '\u0080'
 
+internal fun String.isTransactionControl(): Boolean {
+    val index = leadingTokenIndex()
+    return listOf("BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE").any { tokenEqualsAt(index, it) }
+}
+
 internal fun String.isSchemaAttachmentControl(): Boolean {
     val index = leadingTokenIndex()
     return tokenEqualsAt(index, "ATTACH") || tokenEqualsAt(index, "DETACH")
@@ -313,6 +318,9 @@ open class JdbcStatement internal constructor(
 
     override fun executeQuery(sql: String): ResultSet {
         checkClosed()
+        if (sql.isTransactionControl()) {
+            throw SQLException("Transaction control does not return a ResultSet")
+        }
         try {
             closeCurrentResultSet()
             val signal = activateCancellationSignal()
@@ -360,6 +368,10 @@ open class JdbcStatement internal constructor(
 
     override fun execute(sql: String): Boolean {
         checkClosed()
+        if (sql.isTransactionControl()) {
+            executeUpdate(sql)
+            return false
+        }
         closeCurrentResultSet()
         val signal = activateCancellationSignal()
         var signalHandedOff = false
@@ -499,7 +511,11 @@ open class JdbcStatement internal constructor(
     private fun executeUpdate(sql: String, statement: ISQLStatement): Int {
         checkClosed()
         return try {
-            if (statement.isReadOnly) {
+            if (sql.isTransactionControl()) {
+                statement.execute()
+                lastGeneratedKey = -1L
+                statementState.updateCount = 0
+            } else if (statement.isReadOnly) {
                 lastGeneratedKey = -1L
                 statementState.updateCount = 0
             } else {
