@@ -553,6 +553,9 @@ internal open class Session<K : Any, T : IPooledObject<K>>(
 ) {
     private var obj: T? = null
     private var primaryObject: T? = null
+    protected var preferPrimary = false
+    private var pinnedPrimary: T? = null
+
     private val retainedObjects = IdentityHashMap<T, Int>()
 
     protected val retainCount: Int
@@ -560,6 +563,26 @@ internal open class Session<K : Any, T : IPooledObject<K>>(
 
     protected open val canAcquirePrimary: Boolean
         get() = true
+
+    fun pinPrimaryConnection(key: K) {
+        if (pinnedPrimary != null) {
+            return
+        }
+        val executor = retain(true, key)
+        if (!executor.isPrimary) {
+            release(executor)
+            throw java.sql.SQLException("Cannot pin the primary during a reader-backed transaction")
+        }
+        pinnedPrimary = executor
+        preferPrimary = true
+    }
+
+    fun releasePinnedPrimary() {
+        val executor = pinnedPrimary ?: return
+        pinnedPrimary = null
+        preferPrimary = false
+        release(executor)
+    }
 
     inline fun <R> execute(
         primary: Boolean,
@@ -632,15 +655,16 @@ internal open class Session<K : Any, T : IPooledObject<K>>(
         permits: Int,
         block: () -> T
     ): T {
-        val current = if (primary && canAcquirePrimary) { primaryObject } else { obj }
-        val executor = current ?: (if (primary) {
+        val usePrimary = primary || preferPrimary
+        val current = if (usePrimary && canAcquirePrimary) { primaryObject } else { obj }
+        val executor = current ?: (if (usePrimary) {
             beforePrimaryObjectAccess()
             pool.borrowPrimaryObject()
         } else {
             block()
         }).also {
             it.onBorrowed()
-            if (primary || it.isPrimary) {
+            if (usePrimary || it.isPrimary) {
                 primaryObject = it
             }
         }

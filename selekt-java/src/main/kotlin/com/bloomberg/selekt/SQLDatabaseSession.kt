@@ -56,11 +56,25 @@ class SQLDatabaseSession internal constructor(
         execute { session.beginReadOnlyTransaction() }
     }
 
+    /**
+     * Retains the primary connection until this session closes. Subsequent operations use that connection,
+     * preserving TEMP schemas, attachments and connection-scoped settings across transaction boundaries.
+     * Other sessions wait for the primary according to the pool's borrow timeout.
+     */
+    @JvmSynthetic
+    fun pinPrimaryConnection() {
+        execute { session.pinPrimaryConnection("") }
+    }
+
     override fun close() {
         if (closed.compareAndSet(false, true)) {
             try {
                 database.withSession(session) {
-                    session.abortTransaction()
+                    try {
+                        session.abortTransaction()
+                    } finally {
+                        session.releasePinnedPrimary()
+                    }
                 }
             } finally {
                 database.release()

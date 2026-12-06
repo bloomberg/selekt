@@ -60,6 +60,12 @@ internal class SharedDatabase(
     // and released at its end boundary or on connection close.
     @GuardedBy("transactionOwnerLock")
     private var transactionOwner: TransactionOwner? = null
+    @GuardedBy("transactionOwnerLock")
+    private var primaryPinOwner: TransactionOwner? = null
+
+    fun claimPrimaryPin(owner: Any) = transactionOwnerLock.withLock {
+        primaryPinOwner = TransactionOwner(owner, Thread.currentThread())
+    }
 
     fun releaseConnection() {
         try {
@@ -98,6 +104,9 @@ internal class SharedDatabase(
      * Releases ownership when its JDBC connection closes, including after rollback failure.
      */
     fun releaseTransaction(owner: Any) = transactionOwnerLock.withLock {
+        if (primaryPinOwner?.token === owner) {
+            primaryPinOwner = null
+        }
         if (transactionOwner?.token === owner) {
             transactionOwner = null
         }
@@ -108,6 +117,10 @@ internal class SharedDatabase(
      * Access from another thread is allowed to reach the connection pool and wait for the physical writer normally.
      */
     fun checkPrimaryConnectionAccess(owner: Any) = transactionOwnerLock.withLock {
+        val pinned = primaryPinOwner
+        if (pinned != null && pinned.token !== owner && pinned.thread === Thread.currentThread()) {
+            throw SQLException("Primary connection on this thread is pinned by another JDBC connection")
+        }
         val currentOwner = transactionOwner
         if (currentOwner != null &&
             currentOwner.token !== owner &&

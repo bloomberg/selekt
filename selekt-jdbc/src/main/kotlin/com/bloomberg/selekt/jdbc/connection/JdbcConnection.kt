@@ -30,6 +30,7 @@ import com.bloomberg.selekt.jdbc.metadata.JdbcDatabaseMetaData
 import com.bloomberg.selekt.jdbc.statement.JdbcPreparedStatement
 import com.bloomberg.selekt.jdbc.statement.JdbcStatement
 import com.bloomberg.selekt.jdbc.statement.PreparedStatementCacheEntry
+import com.bloomberg.selekt.jdbc.statement.requiresPrimarySession
 import com.bloomberg.selekt.jdbc.statement.isWalCheckpoint
 import com.bloomberg.selekt.jdbc.util.ConnectionURL
 import com.bloomberg.selekt.jdbc.util.getStrictBooleanProperty
@@ -92,6 +93,7 @@ internal class JdbcConnection(
 
     @Volatile
     private var closed = false
+    private var primaryPinned = false
     private var autoCommit = true
     private var readOnly = false
     private var transactionIsolation = Connection.TRANSACTION_SERIALIZABLE
@@ -159,6 +161,7 @@ internal class JdbcConnection(
         checkClosed()
         checkResultSetType(resultSetType)
         checkResultSetConcurrency(resultSetConcurrency)
+        prepareSql(sql)
         val cachedEntry = poolLock.withLock {
             if (closed) {
                 null
@@ -599,6 +602,16 @@ internal class JdbcConnection(
             properties.getStrictBooleanProperty("foreignKeys", true)
         }.onFailure { e ->
             throw SQLExceptionMapper.mapException(e as? SQLException ?: SQLException(e.message, e))
+        }
+    }
+
+    internal fun prepareSql(sql: String) {
+        if (!primaryPinned && sql.requiresPrimarySession()) {
+            withSession {
+                databaseSession.pinPrimaryConnection()
+                primaryPinned = true
+                sharedDatabase.claimPrimaryPin(sessionOwner)
+            }
         }
     }
 

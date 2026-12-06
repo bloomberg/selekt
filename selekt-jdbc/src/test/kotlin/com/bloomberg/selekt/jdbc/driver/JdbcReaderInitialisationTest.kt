@@ -91,7 +91,6 @@ internal class JdbcReaderInitialisationTest {
     private fun verifyConcurrentReader(expectedForeignKeys: Int = 1, openConnection: () -> Connection) {
         openConnection().use { writer ->
             writer.createStatement().use {
-                it.execute("PRAGMA journal_mode=WAL")
                 it.executeUpdate("CREATE TABLE entries (id INTEGER PRIMARY KEY)")
                 it.executeUpdate("INSERT INTO entries VALUES (1)")
             }

@@ -87,18 +87,65 @@ private fun String.tokenEqualsAt(index: Int, token: String): Boolean {
 private fun Char.isSqliteIdentifierCharacter(): Boolean =
     this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9' || this in "_$" || this >= '\u0080'
 
+private const val CREATE_KEYWORD = "CREATE"
+private const val PRAGMA_KEYWORD = "PRAGMA"
+
+internal fun String.isDdl(): Boolean {
+    val first = leadingTokenIndex()
+    return listOf(CREATE_KEYWORD, "ALTER", "DROP").any { tokenEqualsAt(first, it) }
+}
+
+internal fun String.requiresPrimarySession(): Boolean {
+    val first = leadingTokenIndex()
+    return when {
+        isSchemaAttachmentControl() -> true
+        tokenEqualsAt(first, CREATE_KEYWORD) -> {
+            val second = leadingTokenIndex(first + CREATE_KEYWORD.length)
+            tokenEqualsAt(second, "TEMP") || tokenEqualsAt(second, "TEMPORARY") || referencesTempSchema(second)
+        }
+        tokenEqualsAt(first, PRAGMA_KEYWORD) -> requiresPrimaryPragma()
+        else -> false
+    }
+}
+
+private fun String.referencesTempSchema(start: Int): Boolean {
+    var index = start
+    while (index < length) {
+        val first = leadingTokenIndex(index)
+        val end = identifierEnd(first)
+        val name = substring(first, end).trim('\'', '"', '`', '[', ']')
+        if (name.equals("temp", ignoreCase = true) && getOrNull(leadingTokenIndex(end)) == '.') {
+            return true
+        }
+        index = maxOf(first + 1, end)
+    }
+    return false
+}
+
+private fun String.requiresPrimaryPragma(): Boolean {
+    // Query-only introspection must remain usable without taking a lifetime writer lease.
+    val introspection = listOf("table_info", "table_xinfo", "index_info", "index_xinfo", "index_list", "foreign_key_list")
+    val name = pragmaName().orEmpty()
+    return !name.equals("wal_checkpoint", ignoreCase = true) &&
+        ('=' in this || '(' in this && introspection.none { name.equals(it, ignoreCase = true) })
+}
+
 internal fun String.isSchemaAttachmentControl(): Boolean {
     val index = leadingTokenIndex()
     return tokenEqualsAt(index, "ATTACH") || tokenEqualsAt(index, "DETACH")
 }
 
 /** Classifies the first statement only; SQLite validates the complete PRAGMA syntax when preparing it. */
-internal fun String.isWalCheckpoint(): Boolean {
+internal fun String.isWalCheckpoint(): Boolean = pragmaName()?.let { name ->
+    name.all { it <= '\u007F' } && name.equals("wal_checkpoint", ignoreCase = true)
+} ?: false
+
+private fun String.pragmaName(): String? {
     val first = leadingTokenIndex()
-    if (!tokenEqualsAt(first, "PRAGMA")) {
-        return false
+    if (!tokenEqualsAt(first, PRAGMA_KEYWORD)) {
+        return null
     }
-    var nameStart = leadingTokenIndex(first + "PRAGMA".length, skipEmptyStatements = false)
+    var nameStart = leadingTokenIndex(first + PRAGMA_KEYWORD.length, skipEmptyStatements = false)
     var nameEnd = identifierEnd(nameStart)
     val separator = leadingTokenIndex(nameEnd, skipEmptyStatements = false)
     if (getOrNull(separator) == '.') {
@@ -111,7 +158,7 @@ internal fun String.isWalCheckpoint(): Boolean {
     } else {
         substring(nameStart, nameEnd)
     }
-    return name.all { it <= '\u007F' } && name.equals("wal_checkpoint", ignoreCase = true)
+    return name
 }
 
 // Direct connection-local function calls must observe the primary connection that executes JDBC writes.
@@ -313,6 +360,7 @@ open class JdbcStatement internal constructor(
 
     override fun executeQuery(sql: String): ResultSet {
         checkClosed()
+        connection.prepareSql(sql)
         try {
             closeCurrentResultSet()
             val signal = activateCancellationSignal()
@@ -338,6 +386,7 @@ open class JdbcStatement internal constructor(
 
     override fun executeUpdate(sql: String): Int {
         checkClosed()
+        connection.prepareSql(sql)
         connection.checkWritable()
         return try {
             closeCurrentResultSet()
@@ -360,6 +409,11 @@ open class JdbcStatement internal constructor(
 
     override fun execute(sql: String): Boolean {
         checkClosed()
+        connection.prepareSql(sql)
+        if (sql.isSchemaAttachmentControl()) {
+            executeUpdate(sql)
+            return false
+        }
         closeCurrentResultSet()
         val signal = activateCancellationSignal()
         var signalHandedOff = false
@@ -415,6 +469,9 @@ open class JdbcStatement internal constructor(
         signal: CancellationSignal
     ): ICursor = connection.withSession {
         checkReadOnlyQuery(sql, args)
+        if (sql.isDdl()) {
+            throw SQLException("Statement does not return a ResultSet")
+        }
         if (sql.isWalCheckpoint()) {
             return@withSession withCancellation(signal, primary = true) {
                 queryUpTo(sql, args, 1, signal)
@@ -499,7 +556,7 @@ open class JdbcStatement internal constructor(
     private fun executeUpdate(sql: String, statement: ISQLStatement): Int {
         checkClosed()
         return try {
-            if (statement.isReadOnly) {
+            if (statement.isReadOnly && !sql.isSchemaAttachmentControl()) {
                 lastGeneratedKey = -1L
                 statementState.updateCount = 0
             } else {
@@ -516,7 +573,11 @@ open class JdbcStatement internal constructor(
     }
 
     private fun executeWrite(sql: String, statement: ISQLStatement) {
-        if (isInsertSql(sql)) {
+        if (sql.isSchemaAttachmentControl()) {
+            statement.execute()
+            lastGeneratedKey = -1L
+            statementState.updateCount = 0
+        } else if (isInsertSql(sql)) {
             lastGeneratedKey = statement.executeInsert()
             statementState.updateCount = 1
         } else {
@@ -709,6 +770,7 @@ open class JdbcStatement internal constructor(
         for (sql in statements) {
             runCatching {
                 validateBatchSql(sql)
+                connection.prepareSql(sql)
                 connection.checkWritable()
                 connection.ensureTransaction(sql)
                 val count = database.compileStatement(sql).use {

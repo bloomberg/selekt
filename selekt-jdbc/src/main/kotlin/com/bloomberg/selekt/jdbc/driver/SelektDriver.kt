@@ -57,6 +57,9 @@ internal const val DEFAULT_JDBC_POOL_SIZE = 4
  * - journalMode: SQLite journal mode (DELETE, WAL, MEMORY, etc., default: WAL)
  * - foreignKeys: Enable foreign key constraints (true/false, default: true)
  *
+ * TEMP DDL, ATTACH/DETACH and connection-scoped PRAGMA assignments retain the primary connection
+ * for the JDBC connection lifetime. Other connections wait for that primary according to their borrow timeout.
+ *
  * A private in-memory database is released when its final JDBC connection closes. Use an explicitly
  * owned [SelektDataSource] to retain an in-memory database between connections.
  *

@@ -189,8 +189,9 @@ internal class JdbcMmapConfigurationTest {
             val defaultSize = connections.getValue(null).mmapSize()
             connections.entries.forEachIndexed { index, (size, original) ->
                 original.verifyPoolMarker(index, size ?: defaultSize)
-                connect(size).use { it.verifyPoolMarker(index, size ?: defaultSize) }
-                original.verifyPoolMarker(index, size ?: defaultSize)
+                // TEMP state retains the primary for this logical connection's lifetime.
+                original.close()
+                repeat(2) { connect(size).use { it.verifyPoolMarker(index, size ?: defaultSize) } }
             }
         } finally {
             connections.values.forEach(Connection::close)

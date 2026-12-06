@@ -271,6 +271,7 @@ internal class JdbcPreparedStatement private constructor(
 
     override fun executeQuery(): ResultSet {
         checkClosed()
+        connection.prepareSql(sql)
         return runCatching {
             closeCurrentResultSet()
             val signal = activateCancellationSignal()
@@ -290,6 +291,7 @@ internal class JdbcPreparedStatement private constructor(
 
     override fun executeUpdate(): Int {
         checkClosed()
+        connection.prepareSql(sql)
         connection.checkWritable()
         return try {
             closeCurrentResultSet()
@@ -310,6 +312,7 @@ internal class JdbcPreparedStatement private constructor(
 
     override fun execute(): Boolean {
         checkClosed()
+        connection.prepareSql(sql)
         return try {
             executeInternal()
         } catch (e: OperationCancelledException) {
@@ -337,7 +340,8 @@ internal class JdbcPreparedStatement private constructor(
     }
 
     private fun executeWithSignal(signal: CancellationSignal): Boolean {
-        if (cacheEntry.returnsRows || readOnly || isWalCheckpoint) {
+        val returnsRows = cacheEntry.returnsRows || readOnly || isWalCheckpoint
+        if (returnsRows && !sql.isSchemaAttachmentControl()) {
             executeRead(signal)
             return true
         }
@@ -379,7 +383,11 @@ internal class JdbcPreparedStatement private constructor(
         }
     }
 
-    private fun executeBoundUpdate(): Int = if (isInsertSql(sql)) {
+    private fun executeBoundUpdate(): Int = if (sql.isSchemaAttachmentControl()) {
+        database.exec(sql)
+        lastGeneratedKey = -1L
+        0
+    } else if (isInsertSql(sql)) {
         lastGeneratedKey = database.executePreparedInsert(sql, parameterRow)
         1
     } else {
