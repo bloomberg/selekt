@@ -51,6 +51,8 @@ private fun StringBuilder.appendGlobLiteral(character: Char) {
         ']' -> append("[]]")
         '*' -> append("[*]")
         '?' -> append("[?]")
+        in 'a'..'z' -> append('[').append(character).append(character.uppercaseChar()).append(']')
+        in 'A'..'Z' -> append('[').append(character.lowercaseChar()).append(character).append(']')
         else -> append(character)
     }
 }
@@ -420,7 +422,7 @@ internal class JdbcDatabaseMetaData(
     )
 
     @Suppress("Detekt.StringLiteralDuplication")
-    private fun mapSQLiteTypeToJDBCType(sqliteType: String): Int = when (sqliteType.uppercase()) {
+    private fun mapSQLiteTypeToJDBCType(baseType: String): Int = when (baseType) {
         "INTEGER", "INT", "SMALLINT", "MEDIUMINT", "BIGINT" -> Types.INTEGER
         "REAL", "DOUBLE", "DOUBLE PRECISION", "FLOAT" -> Types.REAL
         "NUMERIC", "DECIMAL" -> Types.NUMERIC
@@ -431,30 +433,41 @@ internal class JdbcDatabaseMetaData(
     }
 
     @Suppress("Detekt.StringLiteralDuplication")
-    private fun mapSQLiteTypeToJDBCTypeName(sqliteType: String): String = when (sqliteType.uppercase()) {
+    private fun mapSQLiteTypeToJDBCTypeName(baseType: String): String = when (baseType) {
         "INTEGER", "INT", "SMALLINT", "MEDIUMINT", "BIGINT" -> "INTEGER"
         "REAL", "DOUBLE", "DOUBLE PRECISION", "FLOAT" -> "REAL"
         "NUMERIC", "DECIMAL" -> "NUMERIC"
         "TEXT", "CLOB" -> "TEXT"
-        "VARCHAR", "CHAR", "CHARACTER" -> sqliteType.uppercase()
+        "VARCHAR", "CHAR", "CHARACTER" -> baseType
         "BLOB" -> "BLOB"
         "NULL" -> "NULL"
-        else -> sanitiseDeclaredTypeName(sqliteType)
+        else -> sanitiseDeclaredTypeName(baseType)
     }
 
     @Suppress("Detekt.MagicNumber")
-    private fun getColumnSizeForType(sqliteType: String): Int = when (sqliteType.uppercase()) {
-        "INTEGER", "INT" -> 10
-        "SMALLINT" -> 5
-        "MEDIUMINT" -> 7
-        "BIGINT" -> 19
-        "REAL", "FLOAT" -> 15
-        "DOUBLE", "DOUBLE PRECISION" -> 15
-        "NUMERIC", "DECIMAL" -> 10
-        "TEXT", "CLOB", "VARCHAR" -> Int.MAX_VALUE
-        "CHAR", "CHARACTER" -> 1
-        "BLOB" -> Int.MAX_VALUE
-        else -> 255
+    private fun getColumnSizeForType(sqliteType: String, baseType: String): Int {
+        val start = sqliteType.indexOf('(')
+        val close = sqliteType.indexOf(')', start + 1)
+        val comma = sqliteType.indexOf(',', start + 1)
+        val end = if (comma >= 0 && comma < close) { comma } else { close }
+        val declaredSize = if (start >= 0 && end > start) {
+            sqliteType.substring(start + 1, end).trim().toIntOrNull()?.takeIf { it >= 0 }
+        } else {
+            null
+        }
+        return declaredSize ?: when (baseType) {
+            "INTEGER", "INT" -> 10
+            "SMALLINT" -> 5
+            "MEDIUMINT" -> 7
+            "BIGINT" -> 19
+            "REAL", "FLOAT" -> 15
+            "DOUBLE", "DOUBLE PRECISION" -> 15
+            "NUMERIC", "DECIMAL" -> 10
+            "TEXT", "CLOB", "VARCHAR" -> Int.MAX_VALUE
+            "CHAR", "CHARACTER" -> 1
+            "BLOB" -> Int.MAX_VALUE
+            else -> 255
+        }
     }
 
     override fun getTables(
@@ -469,28 +482,35 @@ internal class JdbcDatabaseMetaData(
         } else {
             ""
         }
-        val sql = """
-            SELECT
-                NULL as TABLE_CAT,
-                NULL as TABLE_SCHEM,
-                name as TABLE_NAME,
-                CASE
-                    WHEN type = 'table' THEN 'TABLE'
-                    WHEN type = 'view' THEN 'VIEW'
-                    ELSE UPPER(type)
-                END as TABLE_TYPE,
-                '' as REMARKS,
-                NULL as TYPE_CAT,
-                NULL as TYPE_SCHEM,
-                NULL as TYPE_NAME,
-                NULL as SELF_REFERENCING_COL_NAME,
-                NULL as REF_GENERATION
-            FROM sqlite_master
-            WHERE type IN ('table', 'view') $whereClause
-            AND name NOT LIKE 'sqlite_%'
-            ORDER BY TABLE_TYPE, TABLE_NAME
-        """.trimIndent()
+        val typeClause = tableTypeClause(types)
+        val sql = "SELECT NULL as TABLE_CAT, NULL as TABLE_SCHEM, name as TABLE_NAME, " +
+            "CASE WHEN type = 'table' THEN 'TABLE' WHEN type = 'view' THEN 'VIEW' ELSE UPPER(type) END as TABLE_TYPE, " +
+            "'' as REMARKS, NULL as TYPE_CAT, NULL as TYPE_SCHEM, NULL as TYPE_NAME, " +
+            "NULL as SELF_REFERENCING_COL_NAME, NULL as REF_GENERATION FROM sqlite_master " +
+            "WHERE type IN ('table', 'view') $whereClause $typeClause AND name NOT GLOB 'sqlite_*' " +
+            "ORDER BY TABLE_TYPE, TABLE_NAME"
         return executeMetadataQuery(sql)
+    }
+
+    private fun tableTypeClause(types: Array<out String>?): String {
+        if (types == null) {
+            return ""
+        }
+        var tables = false
+        var views = false
+        for (type in types) {
+            tables = tables || type.equals("TABLE", ignoreCase = true)
+            views = views || type.equals("VIEW", ignoreCase = true)
+            if (tables && views) {
+                break
+            }
+        }
+        return when {
+            tables && views -> ""
+            tables -> "AND type = 'table'"
+            views -> "AND type = 'view'"
+            else -> "AND 0"
+        }
     }
 
     @Suppress("Detekt.CognitiveComplexMethod", "Detekt.LongMethod", "Detekt.NestedBlockDepth")
@@ -506,7 +526,7 @@ internal class JdbcDatabaseMetaData(
         tablesResult.use { tablesResult ->
             while (tablesResult.next()) {
                 val tableName = tablesResult.getString("TABLE_NAME")
-                val pragmaSql = "PRAGMA table_info('${escapeSql(tableName)}')"
+                val pragmaSql = "PRAGMA main.table_info('${escapeSql(tableName)}')"
                 val pragmaResult = executeMetadataQuery(pragmaSql)
                 pragmaResult.use { pragmaResult ->
                     while (pragmaResult.next()) {
@@ -518,46 +538,29 @@ internal class JdbcDatabaseMetaData(
                         if (columnPatternMatcher != null && !columnPatternMatcher.matches(columnName)) {
                             continue
                         }
-                        val sqlType = mapSQLiteTypeToJDBCType(dataType)
-                        val typeName = mapSQLiteTypeToJDBCTypeName(dataType)
-                        val columnSize = getColumnSizeForType(dataType)
-                        columnRows.add("""
-                            SELECT
-                                NULL as TABLE_CAT,
-                                NULL as TABLE_SCHEM,
-                                '${escapeSql(tableName)}' as TABLE_NAME,
-                                '${escapeSql(columnName)}' as COLUMN_NAME,
-                                $sqlType as DATA_TYPE,
-                                '${escapeSql(typeName)}' as TYPE_NAME,
-                                $columnSize as COLUMN_SIZE,
-                                NULL as BUFFER_LENGTH,
-                                NULL as DECIMAL_DIGITS,
-                                10 as NUM_PREC_RADIX,
-                                ${if (notNull == 1) { "0" } else { "1" } } as NULLABLE,
-                                '' as REMARKS,
-                                ${if (defaultValue != null) {
-                                    "'${escapeSql(defaultValue)}'"
-                                } else {
-                                    "NULL"
-                                } } as COLUMN_DEF,
-                                NULL as SQL_DATA_TYPE,
-                                NULL as SQL_DATETIME_SUB,
-                                NULL as CHAR_OCTET_LENGTH,
-                                ${pragmaResult.row + 1} as ORDINAL_POSITION,
-                                '${if (notNull == 1) { "NO" } else { "YES" } }' as IS_NULLABLE,
-                                NULL as SCOPE_CATALOG,
-                                NULL as SCOPE_SCHEMA,
-                                NULL as SCOPE_TABLE,
-                                NULL as SOURCE_DATA_TYPE,
-                                '${if (primaryKey > 0) { "YES" } else { "NO" } }' as IS_AUTOINCREMENT,
-                                '${if (primaryKey > 0) { "YES" } else { "NO" } }' as IS_GENERATEDCOLUMN
-                        """.trimIndent())
+                        val baseType = dataType.substringBefore('(').trim().uppercase()
+                        val sqlType = mapSQLiteTypeToJDBCType(baseType)
+                        val typeName = mapSQLiteTypeToJDBCTypeName(baseType)
+                        val columnSize = getColumnSizeForType(dataType, baseType)
+                        columnRows.add(
+                            "(NULL,NULL,'${escapeSql(tableName)}','${escapeSql(columnName)}',$sqlType," +
+                                "'${escapeSql(typeName)}',$columnSize,NULL,NULL,10,${if (notNull == 1) { 0 } else { 1 }}," +
+                                "'',${if (defaultValue != null) { "'${escapeSql(defaultValue)}'" } else { "NULL" }}," +
+                                "NULL,NULL,NULL,${pragmaResult.getInt(1) + 1}," +
+                                "'${if (notNull == 1) { "NO" } else { "YES" }}',NULL,NULL,NULL,NULL," +
+                                "'${if (primaryKey > 0) { "YES" } else { "NO" }}'," +
+                                "'${if (primaryKey > 0) { "YES" } else { "NO" }}')"
+                        )
                     }
                 }
             }
         }
         val unionSql = if (columnRows.isNotEmpty()) {
-            columnRows.joinToString("\nUNION ALL\n") + "\nORDER BY TABLE_NAME, ORDINAL_POSITION"
+            "WITH metadata(TABLE_CAT,TABLE_SCHEM,TABLE_NAME,COLUMN_NAME,DATA_TYPE,TYPE_NAME," +
+                "COLUMN_SIZE,BUFFER_LENGTH,DECIMAL_DIGITS,NUM_PREC_RADIX,NULLABLE,REMARKS,COLUMN_DEF," +
+                "SQL_DATA_TYPE,SQL_DATETIME_SUB,CHAR_OCTET_LENGTH,ORDINAL_POSITION,IS_NULLABLE," +
+                "SCOPE_CATALOG,SCOPE_SCHEMA,SCOPE_TABLE,SOURCE_DATA_TYPE,IS_AUTOINCREMENT,IS_GENERATEDCOLUMN) AS " +
+                "(VALUES ${columnRows.joinToString()}) SELECT * FROM metadata ORDER BY TABLE_NAME,ORDINAL_POSITION"
         } else {
             """
                 SELECT
@@ -576,7 +579,7 @@ internal class JdbcDatabaseMetaData(
     }
 
     override fun getPrimaryKeys(catalog: String?, schema: String?, table: String): ResultSet {
-        val sql = "PRAGMA table_info('${escapeSql(table)}')"
+        val sql = "PRAGMA main.table_info('${escapeSql(table)}')"
         val pragmaResult = executeMetadataQuery(sql)
         val pkRows = mutableListOf<String>()
         pragmaResult.use { pragmaResult ->
@@ -614,24 +617,17 @@ internal class JdbcDatabaseMetaData(
         table: String,
         unique: Boolean,
         approximate: Boolean
-    ): ResultSet = executeMetadataQuery("""
-        SELECT
-            NULL as TABLE_CAT,
-            NULL as TABLE_SCHEM,
-            '${escapeSql(table)}' as TABLE_NAME,
-            CASE WHEN il."unique" = 1 THEN 0 ELSE 1 END as NON_UNIQUE,
-            NULL as INDEX_QUALIFIER,
-            il.name as INDEX_NAME,
-            3 as TYPE,
-            0 as ORDINAL_POSITION,
-            NULL as COLUMN_NAME,
-            NULL as ASC_OR_DESC,
-            0 as CARDINALITY,
-            0 as PAGES,
-            NULL as FILTER_CONDITION
-        FROM pragma_index_list('${escapeSql(table)}') as il
-        ${if (unique) "WHERE il.\"unique\" = 1" else ""}
-    """.trimIndent())
+    ): ResultSet = executeMetadataQuery(
+        "SELECT NULL as TABLE_CAT, NULL as TABLE_SCHEM, '${escapeSql(table)}' as TABLE_NAME, " +
+            "CASE WHEN il.\"unique\" = 1 THEN 0 ELSE 1 END as NON_UNIQUE, NULL as INDEX_QUALIFIER, " +
+            "il.name as INDEX_NAME, 3 as TYPE, ix.seqno + 1 as ORDINAL_POSITION, ix.name as COLUMN_NAME, " +
+            "CASE WHEN ix.desc = 1 THEN 'D' ELSE 'A' END as ASC_OR_DESC, " +
+            "0 as CARDINALITY, 0 as PAGES, NULL as FILTER_CONDITION " +
+            "FROM pragma_index_list('${escapeSql(table)}', 'main') as il " +
+            "JOIN pragma_index_xinfo(il.name, 'main') as ix " +
+            "WHERE ix.\"key\" = 1 ${if (unique) "AND il.\"unique\" = 1" else ""} " +
+            "ORDER BY NON_UNIQUE, TYPE, INDEX_NAME, ORDINAL_POSITION"
+    )
 
     override fun getProcedures(
         catalog: String?,
