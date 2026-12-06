@@ -86,6 +86,10 @@ internal class JdbcStatementTest {
         mockCursor = mock<ICursor> {
             whenever(it.isForwardOnly) doReturn true
         }
+        val changes = mock<ISQLStatement> {
+            whenever(it.simpleQueryForLong()) doReturn 1L
+        }
+        whenever(mockDatabase.compileStatement("SELECT changes()", null)) doReturn changes
         val connectionURL = ConnectionURL.parse("jdbc:sqlite:/tmp/test.db")
         val properties = Properties()
         mockConnection = JdbcConnection(testSharedDatabase(mockDatabase), connectionURL, properties)
@@ -123,6 +127,7 @@ internal class JdbcStatementTest {
         val sql = "INSERT INTO users (name) VALUES ('test')"
         val mockStatement = mock<ISQLStatement> {
             whenever(it.executeInsert()) doReturn 1L
+            whenever(it.simpleQueryForLong()) doReturn 1L
         }
         whenever(mockDatabase.compileStatement(sql, null)) doReturn mockStatement
         assertEquals(1, statement.executeUpdate(sql))
@@ -255,6 +260,7 @@ internal class JdbcStatementTest {
         }
         val mockStatement = mock<ISQLStatement> {
             whenever(it.executeInsert()) doReturn 1L
+            whenever(it.simpleQueryForLong()) doReturn 1L
         }
         whenever(mockDatabase.compileStatement(any<String>(), isNull())) doReturn mockStatement
         statement.executeBatch().run {
@@ -563,6 +569,7 @@ internal class JdbcStatementTest {
     fun getGeneratedKeysAfterInsert() {
         val mockStatement = mock<ISQLStatement> {
             whenever(it.executeInsert()) doReturn 42L
+            whenever(it.simpleQueryForLong()) doReturn 1L
         }
         whenever(mockDatabase.compileStatement(any<String>(), isNull())) doReturn mockStatement
         statement.executeUpdate("INSERT INTO users (name) VALUES ('test')")
@@ -577,6 +584,7 @@ internal class JdbcStatementTest {
     fun getGeneratedKeysResetAfterNonInsert() {
         val mockStatement = mock<ISQLStatement> {
             whenever(it.executeInsert()) doReturn 42L
+            whenever(it.simpleQueryForLong()) doReturn 1L
             whenever(it.executeUpdateDelete()) doReturn 1
         }
         whenever(mockDatabase.compileStatement(any<String>(), isNull())) doReturn mockStatement
@@ -591,6 +599,7 @@ internal class JdbcStatementTest {
     fun executeUpdateWithGeneratedKeys() {
         val mockStatement = mock<ISQLStatement> {
             whenever(it.executeInsert()) doReturn 1L
+            whenever(it.simpleQueryForLong()) doReturn 1L
         }
         whenever(mockDatabase.compileStatement(any<String>(), isNull())) doReturn mockStatement
         assertEquals(1, statement.executeUpdate("INSERT INTO users (name) VALUES ('test')", Statement.RETURN_GENERATED_KEYS))
@@ -600,6 +609,7 @@ internal class JdbcStatementTest {
     fun executeWithGeneratedKeys() {
         val mockStatement = mock<ISQLStatement> {
             whenever(it.executeInsert()) doReturn 1L
+            whenever(it.simpleQueryForLong()) doReturn 1L
         }
         whenever(mockDatabase.compileStatement(any<String>(), isNull())) doReturn mockStatement
         assertFalse(statement.execute("INSERT INTO users (name) VALUES ('test')", Statement.RETURN_GENERATED_KEYS))
@@ -739,6 +749,7 @@ internal class JdbcStatementTest {
                 whenever(it.isReadOnly) doReturn (queryMap[sql] ?: false)
                 whenever(it.executeUpdateDelete()) doReturn 1
                 whenever(it.executeInsert()) doReturn 1L
+                whenever(it.simpleQueryForLong()) doReturn 1L
             }
         }
         queries.forEach { (sql, isQuery) ->
@@ -777,6 +788,7 @@ internal class JdbcStatementTest {
     fun executeUpdateOverloads() {
         val sqlStatement = mock<ISQLStatement> {
             whenever(it.executeInsert()) doReturn 1L
+            whenever(it.simpleQueryForLong()) doReturn 1L
         }
         whenever(mockDatabase.compileStatement(any<String>(), isNull())) doReturn sqlStatement
         statement.run {
@@ -841,6 +853,7 @@ internal class JdbcStatementTest {
     fun getResultSetAfterUpdate() {
         val sqlStatement = mock<ISQLStatement> {
             whenever(it.executeInsert()) doReturn 1L
+            whenever(it.simpleQueryForLong()) doReturn 1L
         }
         whenever(mockDatabase.compileStatement(any<String>(), isNull())) doReturn sqlStatement
         statement.run {
@@ -931,6 +944,7 @@ internal class JdbcStatementTest {
     fun executeBatchClearsOnFailure() {
         val sqlStatement = mock<ISQLStatement> {
             whenever(it.executeInsert()) doReturn 1L
+            whenever(it.simpleQueryForLong()) doReturn 1L
         }
         mockDatabase.apply {
             whenever(compileStatement("INSERT INTO users (name) VALUES ('test')", null)) doReturn sqlStatement

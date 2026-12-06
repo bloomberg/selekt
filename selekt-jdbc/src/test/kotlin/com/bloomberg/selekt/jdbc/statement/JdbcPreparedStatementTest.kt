@@ -155,6 +155,10 @@ internal class JdbcPreparedStatementTest {
         cursor = mock<ICursor> {
             whenever(it.isForwardOnly) doReturn true
         }
+        val changes = mock<ISQLStatement> {
+            whenever(it.simpleQueryForLong()) doReturn 1L
+        }
+        whenever(database.compileStatement("SELECT changes()", null)) doReturn changes
         val connectionURL = ConnectionURL.parse("jdbc:sqlite:/tmp/test.db")
         val properties = Properties()
         connection = JdbcConnection(testSharedDatabase(database), connectionURL, properties)

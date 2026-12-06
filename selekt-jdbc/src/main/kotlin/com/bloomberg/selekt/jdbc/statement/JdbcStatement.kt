@@ -50,6 +50,11 @@ internal fun isInsertSql(sql: String): Boolean = sql.trimStart().run {
     startsWith("INSERT", ignoreCase = true) || startsWith("REPLACE", ignoreCase = true)
 }
 
+/** Must run while the write's primary connection is still retained. */
+internal fun SQLDatabase.lastChangedRowCount(): Int = compileStatement("SELECT changes()").use {
+    it.simpleQueryForLong().toInt()
+}
+
 private fun String.leadingTokenIndex(startIndex: Int = 0, skipEmptyStatements: Boolean = true): Int {
     var index = startIndex
     while (index < length) {
@@ -336,6 +341,7 @@ open class JdbcStatement internal constructor(
         }
     }
 
+    /** Returns the rows changed by [sql], including multi-row and ignored INSERTs. */
     override fun executeUpdate(sql: String): Int {
         checkClosed()
         connection.checkWritable()
@@ -518,7 +524,7 @@ open class JdbcStatement internal constructor(
     private fun executeWrite(sql: String, statement: ISQLStatement) {
         if (isInsertSql(sql)) {
             lastGeneratedKey = statement.executeInsert()
-            statementState.updateCount = 1
+            statementState.updateCount = database.lastChangedRowCount()
         } else {
             lastGeneratedKey = -1L
             statementState.updateCount = statement.executeUpdateDelete()
@@ -714,7 +720,7 @@ open class JdbcStatement internal constructor(
                 val count = database.compileStatement(sql).use {
                     if (isInsertSql(sql)) {
                         lastGeneratedKey = it.executeInsert()
-                        1
+                        database.lastChangedRowCount()
                     } else {
                         lastGeneratedKey = -1L
                         it.executeUpdateDelete()
