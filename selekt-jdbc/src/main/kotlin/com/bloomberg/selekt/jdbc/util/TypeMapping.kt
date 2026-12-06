@@ -108,13 +108,13 @@ internal object TypeMapping {
     }
 
     fun getJavaClassName(jdbcType: Int): String = when (jdbcType) {
-        Types.BOOLEAN -> Boolean::class.java.name
-        Types.TINYINT -> Byte::class.java.name
-        Types.SMALLINT -> Short::class.java.name
-        Types.INTEGER -> Int::class.java.name
-        Types.BIGINT -> Long::class.java.name
-        Types.REAL, Types.FLOAT -> Float::class.java.name
-        Types.DOUBLE -> Double::class.java.name
+        Types.BOOLEAN -> Boolean::class.javaObjectType.name
+        Types.TINYINT -> Byte::class.javaObjectType.name
+        Types.SMALLINT -> Short::class.javaObjectType.name
+        Types.INTEGER -> Int::class.javaObjectType.name
+        Types.BIGINT -> Long::class.javaObjectType.name
+        Types.REAL, Types.FLOAT -> Float::class.javaObjectType.name
+        Types.DOUBLE -> Double::class.javaObjectType.name
         Types.NUMERIC, Types.DECIMAL -> BigDecimal::class.java.name
         Types.CHAR, Types.VARCHAR, Types.LONGVARCHAR,
         Types.NCHAR, Types.NVARCHAR, Types.LONGNVARCHAR,

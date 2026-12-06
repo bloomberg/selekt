@@ -713,7 +713,7 @@ internal class JdbcResultSet(
         return cursor.moveToPrevious()
     }
 
-    override fun getMetaData(): ResultSetMetaData = metadata ?: JdbcResultSetMetaData(cursor).also {
+    override fun getMetaData(): ResultSetMetaData = metadata ?: JdbcResultSetMetaData(cursor, statement?.connection).also {
         metadata = it
     }
 
