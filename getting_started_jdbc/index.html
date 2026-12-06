@@ -1412,6 +1412,24 @@ query call.</p>
 <td>Approximate page-cache size in KiB per physical connection</td>
 </tr>
 <tr>
+<td><code>mmapSizeBytes</code></td>
+<td>long</td>
+<td>SQLite's default</td>
+<td>Maximum bytes to memory map per physical connection; <code>0</code> disables mmap</td>
+</tr>
+<tr>
+<td><code>cursorWindowSize</code></td>
+<td>int</td>
+<td><code>1024</code></td>
+<td>Maximum rows retained in a scrollable cursor window</td>
+</tr>
+<tr>
+<td><code>cursorWindowByteSize</code></td>
+<td>int</td>
+<td><code>2097152</code></td>
+<td>Maximum estimated bytes retained in a scrollable cursor window</td>
+</tr>
+<tr>
 <td><code>foreignKeys</code></td>
 <td>boolean</td>
 <td><code>true</code></td>
