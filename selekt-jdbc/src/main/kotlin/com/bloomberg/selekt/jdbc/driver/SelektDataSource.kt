@@ -423,6 +423,7 @@ class SelektDataSource internal constructor(
         val baseConfig = journalModeValue.databaseConfiguration
         return baseConfig.copy(
             maxConnectionPoolSize = poolSizeValue,
+            journalMode = journalModeValue,
             borrowWaitTimeoutMillis = borrowWaitTimeoutValue,
             busyTimeoutMillis = busyTimeoutValue,
             pageCacheSizeKiB = pageCacheSizeKiBValue,

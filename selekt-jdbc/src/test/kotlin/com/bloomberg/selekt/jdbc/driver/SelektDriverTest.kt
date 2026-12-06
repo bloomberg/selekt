@@ -42,6 +42,7 @@ internal class SelektDriverTest {
     @TempDir
     lateinit var tempDir: File
 
+    private val databaseUrl: String get() = "jdbc:sqlite:${File(tempDir, "test.db").absolutePath}"
     private lateinit var driver: SelektDriver
     private val connections = mutableListOf<Connection>()
     private val tempFiles = mutableListOf<File>()
@@ -101,7 +102,7 @@ internal class SelektDriverTest {
 
     @Test
     fun driverConnects() {
-        val connection = driver.connect("jdbc:sqlite:/tmp/test.db", Properties())
+        val connection = driver.connect(databaseUrl, Properties())
         assertNotNull(connection)
         connections.add(connection)
     }
@@ -113,7 +114,7 @@ internal class SelektDriverTest {
 
     @Test
     fun getPropertyInfo() {
-        driver.getPropertyInfo("jdbc:sqlite:/tmp/test.db", Properties()).also {
+        driver.getPropertyInfo(databaseUrl, Properties()).also {
             assertNotNull(it)
             assertTrue(it.isNotEmpty())
         }.map(DriverPropertyInfo::name).run {
@@ -157,7 +158,7 @@ internal class SelektDriverTest {
     }
 
     @Test
-    fun propertyInfoDetails(): Unit = driver.getPropertyInfo("jdbc:sqlite:/tmp/test.db", Properties()).run {
+    fun propertyInfoDetails(): Unit = driver.getPropertyInfo(databaseUrl, Properties()).run {
         find { it.name == "poolSize" }.let {
             assertNotNull(it)
             assertEquals("Maximum connection pool size", it.description)
@@ -204,7 +205,7 @@ internal class SelektDriverTest {
 
     @Test
     fun connectWithProperties() {
-        val url = "jdbc:sqlite:/tmp/test.db"
+        val url = databaseUrl
         val properties = Properties().apply {
             setProperty("poolSize", "5")
             setProperty("busyTimeout", "2000")
@@ -302,7 +303,7 @@ internal class SelektDriverTest {
     fun rejectsInvalidCursorWindowSize() {
         val properties = Properties().apply { setProperty("cursorWindowSize", "0") }
         assertFailsWith<SQLException> {
-            driver.connect("jdbc:sqlite:/tmp/test.db", properties)
+            driver.connect(databaseUrl, properties)
         }
     }
 
@@ -310,13 +311,13 @@ internal class SelektDriverTest {
     fun rejectsInvalidCursorWindowByteSize() {
         val properties = Properties().apply { setProperty("cursorWindowByteSize", "7") }
         assertFailsWith<SQLException> {
-            driver.connect("jdbc:sqlite:/tmp/test.db", properties)
+            driver.connect(databaseUrl, properties)
         }
     }
 
     @Test
     fun connectWithURLProperties() {
-        val url = "jdbc:sqlite:/tmp/test.db?poolSize=5"
+        val url = "$databaseUrl?poolSize=5"
         val connection = driver.connect(url, Properties())
         assertNotNull(connection)
         connections.add(connection)
@@ -361,7 +362,7 @@ internal class SelektDriverTest {
 
     @Test
     fun propertyInfoWithExistingProperties(): Unit = driver.getPropertyInfo(
-        "jdbc:sqlite:/tmp/test.db",
+        databaseUrl,
         Properties().apply {
             setProperty("poolSize", "20")
         }
@@ -377,7 +378,7 @@ internal class SelektDriverTest {
     }
 
     @Test
-    fun booleanPropertyChoices(): Unit = driver.getPropertyInfo("jdbc:sqlite:/tmp/test.db", Properties()).run {
+    fun booleanPropertyChoices(): Unit = driver.getPropertyInfo(databaseUrl, Properties()).run {
         find { it.name == "foreignKeys" }.let {
             assertNotNull(it, "Property foreignKeys should exist")
             assertNotNull(it.choices, "Property foreignKeys should have choices")
@@ -389,7 +390,7 @@ internal class SelektDriverTest {
 
     @Test
     fun journalModeChoices() {
-        val propertyInfo = driver.getPropertyInfo("jdbc:sqlite:/tmp/test.db", Properties())
+        val propertyInfo = driver.getPropertyInfo(databaseUrl, Properties())
         val journalModeProperty = propertyInfo.find { it.name == "journalMode" }
         assertNotNull(journalModeProperty)
         assertNotNull(journalModeProperty.choices)
@@ -434,7 +435,7 @@ internal class SelektDriverTest {
         listOf("key", "Key", "KEY").forEach { name ->
             val properties = Properties().apply { setProperty(name, "secret") }
             val exception = assertFailsWith<SQLFeatureNotSupportedException> {
-                driver.connect("jdbc:sqlite:/tmp/test.db", properties)
+                driver.connect(databaseUrl, properties)
             }
             assertEquals("0A000", exception.sqlState)
             assertTrue(exception.message.orEmpty().contains("SelektDataSource.setEncryption"))
@@ -445,7 +446,7 @@ internal class SelektDriverTest {
     fun connectRejectsEncryptionKeyInUrl() {
         listOf("key", "Key", "KEY", " key ", "%6Bey", "%4B%45%59", "%20Key%20", "+key+").forEach { name ->
             val exception = assertFailsWith<SQLFeatureNotSupportedException> {
-                driver.connect("jdbc:sqlite:/tmp/test.db?$name=secret", Properties())
+                driver.connect("$databaseUrl?$name=secret", Properties())
             }
             assertEquals("0A000", exception.sqlState)
         }
@@ -457,7 +458,7 @@ internal class SelektDriverTest {
             this["key"] = "secret".toCharArray()
         }
         assertFailsWith<SQLFeatureNotSupportedException> {
-            driver.connect("jdbc:sqlite:/tmp/test.db", properties)
+            driver.connect(databaseUrl, properties)
         }
     }
 
@@ -465,7 +466,7 @@ internal class SelektDriverTest {
     fun connectRejectsEncryptionKeyInDefaultProperties() {
         val defaults = Properties().apply { setProperty("key", "secret") }
         assertFailsWith<SQLFeatureNotSupportedException> {
-            driver.connect("jdbc:sqlite:/tmp/test.db", Properties(defaults))
+            driver.connect(databaseUrl, Properties(defaults))
         }
     }
 
@@ -473,7 +474,7 @@ internal class SelektDriverTest {
     fun getPropertyInfoRejectsEncryptionKey() {
         val properties = Properties().apply { setProperty("key", "secret") }
         assertFailsWith<SQLFeatureNotSupportedException> {
-            driver.getPropertyInfo("jdbc:sqlite:/tmp/test.db", properties)
+            driver.getPropertyInfo(databaseUrl, properties)
         }
     }
 
@@ -481,14 +482,14 @@ internal class SelektDriverTest {
     fun getPropertyInfoRejectsEncodedEncryptionKey() {
         val secret = "property-info-encoded-secret"
         val exception = assertFailsWith<SQLFeatureNotSupportedException> {
-            driver.getPropertyInfo("jdbc:sqlite:/tmp/test.db?%6Bey=$secret", Properties())
+            driver.getPropertyInfo("$databaseUrl?%6Bey=$secret", Properties())
         }
         assertFalse(exception.message.orEmpty().contains(secret))
     }
 
     @Test
     fun connectWithoutKey() {
-        val url = "jdbc:sqlite:/tmp/test.db"
+        val url = databaseUrl
         val properties = Properties()
         val connection = driver.connect(url, properties)
         assertNotNull(connection)
@@ -500,7 +501,7 @@ internal class SelektDriverTest {
         val properties = Properties().apply {
             setProperty("busyTimeout", "5000")
         }
-        driver.getPropertyInfo("jdbc:sqlite:/tmp/test.db", properties).find {
+        driver.getPropertyInfo(databaseUrl, properties).find {
             it.name == "busyTimeout"
         }.let {
             assertNotNull(it)
@@ -521,7 +522,7 @@ internal class SelektDriverTest {
             val properties = Properties().apply {
                 setProperty("journalMode", it)
             }
-            driver.getPropertyInfo("jdbc:sqlite:/tmp/test.db", properties).find { info ->
+            driver.getPropertyInfo(databaseUrl, properties).find { info ->
                 info.name == "journalMode"
             }.run {
                 assertNotNull(this)
@@ -536,7 +537,7 @@ internal class SelektDriverTest {
             setProperty("poolSize", "20")
             setProperty("busyTimeout", "5000")
         }
-        val connection = driver.connect("jdbc:sqlite:/tmp/test.db", properties)
+        val connection = driver.connect(databaseUrl, properties)
         assertNotNull(connection)
         connections.add(connection)
     }
@@ -544,14 +545,14 @@ internal class SelektDriverTest {
     @Test
     fun connectWithNullJournalMode() {
         val properties = Properties()
-        val connection = driver.connect("jdbc:sqlite:/tmp/test.db", properties)
+        val connection = driver.connect(databaseUrl, properties)
         assertNotNull(connection)
         connections.add(connection)
     }
 
     @Test
     fun sharedDatabaseCacheReturnsSharedInstance() {
-        val url = "jdbc:sqlite:/tmp/test_shared.db"
+        val url = "jdbc:sqlite:${File(tempDir, "shared.db").absolutePath}"
         val properties = Properties()
         assertNotNull(driver.connect(url, properties)).also(connections::add)
         assertNotNull(driver.connect(url, properties)).also(connections::add)
@@ -559,7 +560,7 @@ internal class SelektDriverTest {
 
     @Test
     fun closingAllConnectionsRetainsDatabaseForIdleReuse() {
-        val url = "jdbc:sqlite:/tmp/test_lifecycle.db"
+        val url = "jdbc:sqlite:${File(tempDir, "lifecycle.db").absolutePath}"
         val properties = Properties()
         val connectionOne = driver.connect(url, properties)!!.also(connections::add)
         val connectionTwo = driver.connect(url, properties)!!.also(connections::add)
@@ -616,7 +617,7 @@ internal class SelektDriverTest {
 
     @Test
     fun closingConnectionDoesNotAffectOtherConnections() {
-        val url = "jdbc:sqlite:/tmp/test_independent.db"
+        val url = "jdbc:sqlite:${File(tempDir, "independent.db").absolutePath}"
         val properties = Properties()
         val connectionOne = driver.connect(url, properties)!!.also(connections::add)
         val connectionTwo = driver.connect(url, properties)!!.also(connections::add)
