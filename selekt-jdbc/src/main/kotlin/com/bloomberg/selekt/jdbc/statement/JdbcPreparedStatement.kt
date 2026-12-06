@@ -337,7 +337,8 @@ internal class JdbcPreparedStatement private constructor(
     }
 
     private fun executeWithSignal(signal: CancellationSignal): Boolean {
-        if (cacheEntry.returnsRows || readOnly || isWalCheckpoint) {
+        val returnsRows = cacheEntry.returnsRows || readOnly || isWalCheckpoint
+        if (!sql.isTransactionControl() && returnsRows) {
             executeRead(signal)
             return true
         }
@@ -347,6 +348,9 @@ internal class JdbcPreparedStatement private constructor(
     }
 
     private fun executeRead(signal: CancellationSignal): ResultSet {
+        if (sql.isTransactionControl()) {
+            throw SQLException("Transaction control does not return a ResultSet")
+        }
         if (!readOnly) {
             connection.checkWritable()
             if (!isWalCheckpoint && resultSetType != ResultSet.TYPE_FORWARD_ONLY) {
@@ -371,7 +375,9 @@ internal class JdbcPreparedStatement private constructor(
     private fun executeWrite(signal: CancellationSignal): Int {
         return try {
             withCancellation(signal, primary = true) {
-                connection.ensureTransaction(isWalCheckpoint)
+                if (!sql.isTransactionControl()) {
+                    connection.ensureTransaction(isWalCheckpoint)
+                }
                 executeBoundUpdate().also { cacheEntry.updateCount = it }
             }
         } catch (e: OperationCancelledException) {
@@ -379,7 +385,11 @@ internal class JdbcPreparedStatement private constructor(
         }
     }
 
-    private fun executeBoundUpdate(): Int = if (isInsertSql(sql)) {
+    private fun executeBoundUpdate(): Int = if (sql.isTransactionControl()) {
+        database.exec(sql)
+        lastGeneratedKey = -1L
+        0
+    } else if (isInsertSql(sql)) {
         lastGeneratedKey = database.executePreparedInsert(sql, parameterRow)
         1
     } else {
