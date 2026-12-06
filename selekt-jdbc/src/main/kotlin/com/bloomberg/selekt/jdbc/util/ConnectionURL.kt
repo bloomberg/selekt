@@ -19,6 +19,7 @@ package com.bloomberg.selekt.jdbc.util
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.sql.SQLException
+import java.sql.SQLFeatureNotSupportedException
 import java.util.Properties
 
 /**
@@ -41,9 +42,17 @@ internal class ConnectionURL private constructor(
     val properties: Properties
 ) {
     val isInMemoryDatabase: Boolean
-        get() = databasePath == ":memory:" || databasePath == "file::memory:"
+        get() = databasePath == ":memory:" || databasePath.startsWith(SQLITE_FILE_URI_PREFIX) && (
+            decodeSQLiteUriComponent(
+                databasePath.substringBefore('#').substringBefore('?').removePrefix(SQLITE_FILE_URI_PREFIX)
+            ) == ":memory:" || sqliteUriProperty(databasePath, "mode") == "memory"
+            )
+
+    val isReadOnly: Boolean
+        get() = databasePath.startsWith(SQLITE_FILE_URI_PREFIX) && sqliteUriProperty(databasePath, "mode") == "ro"
 
     companion object {
+        private const val SQLITE_FILE_URI_PREFIX = "file:"
         private const val JDBC_PREFIX = "jdbc:"
         private const val SELEKT_SUBPROTOCOL = "sqlite:"
         private const val FULL_PREFIX = "$JDBC_PREFIX$SELEKT_SUBPROTOCOL"
@@ -87,7 +96,11 @@ internal class ConnectionURL private constructor(
                     ConnectionURL(first, second)
                 }
             }.getOrElse {
-                throw SQLException("Failed to parse JDBC URL", it)
+                throw if (it is SQLFeatureNotSupportedException) {
+                    it
+                } else {
+                    SQLException("Failed to parse JDBC URL", it)
+                }
             }
         }
 
@@ -127,13 +140,44 @@ internal class ConnectionURL private constructor(
                 urlPart.substring(0, questionMarkIndex)
             }
             require(databasePath.isNotBlank()) { "Database path cannot be empty" }
+            if (databasePath.startsWith(":resource:")) {
+                throw SQLFeatureNotSupportedException("Classpath resource JDBC URLs are not supported", "0A000")
+            }
+            if (urlPart.startsWith(SQLITE_FILE_URI_PREFIX)) {
+                rejectDuplicateModeParameters(urlPart)
+            }
             val properties = Properties()
             if (questionMarkIndex != -1 && questionMarkIndex < urlPart.length - 1) {
-                val queryString = urlPart.substring(questionMarkIndex + 1)
+                val queryString = urlPart.substring(questionMarkIndex + 1).let {
+                    if (urlPart.startsWith(SQLITE_FILE_URI_PREFIX)) { it.substringBefore('#') } else { it }
+                }
                 parseQueryString(queryString, properties)
             }
-            return databasePath to properties
+            return (if (urlPart.startsWith(SQLITE_FILE_URI_PREFIX)) { urlPart } else { databasePath }) to properties
         }
+
+        private fun rejectDuplicateModeParameters(path: String) {
+            val modeCount = path.substringBefore('#').substringAfter('?', "")
+                .splitToSequence('&')
+                .count { decodeSQLiteUriComponent(it.substringBefore('=')) == "mode" }
+            if (modeCount > 1) {
+                throw SQLFeatureNotSupportedException("Duplicate SQLite URI mode parameters are not supported", "0A000")
+            }
+        }
+
+        private fun sqliteUriProperty(path: String, name: String): String? = path.substringBefore('#')
+            .substringAfter('?', "").splitToSequence('&').mapNotNull { parameter ->
+                val separator = parameter.indexOf('=')
+                if (separator > 0) {
+                    decodeSQLiteUriComponent(parameter.substring(0, separator)) to
+                        decodeSQLiteUriComponent(parameter.substring(separator + 1))
+                } else {
+                    null
+                }
+            }.lastOrNull { it.first == name }?.second
+
+        private fun decodeSQLiteUriComponent(value: String): String =
+            URLDecoder.decode(value.replace("+", "%2B"), Charsets.UTF_8).substringBefore('\u0000')
 
         private fun parseQueryString(queryString: String, properties: Properties) {
             queryString.split('&').forEach { param ->
@@ -184,8 +228,26 @@ internal class ConnectionURL private constructor(
         defaultValue: Int = 0
     ): Int = (properties.getProperty(key) ?: return defaultValue).toInt()
 
-    override fun toString(): String = "$FULL_PREFIX$databasePath" +
-        "${if (properties.isNotEmpty()) { "?" } else { "" } }${propertiesToQueryString()}"
+    override fun toString(): String = if (databasePath.startsWith(SQLITE_FILE_URI_PREFIX)) {
+        val uri = databasePath.substringBefore('#')
+        val queryStart = uri.indexOf('?')
+        if (queryStart == -1) {
+            "$FULL_PREFIX$uri"
+        } else {
+            "$FULL_PREFIX${uri.substring(0, queryStart + 1)}" +
+                uri.substring(queryStart + 1).split('&').joinToString("&") { parameter ->
+                    val name = parameter.substringBefore('=')
+                    if ('=' in parameter && isSensitivePropertyName(decodeSQLiteUriComponent(name))) {
+                        "$name=***"
+                    } else {
+                        parameter
+                    }
+                }
+        }
+    } else {
+        "$FULL_PREFIX$databasePath" +
+            "${if (properties.isNotEmpty()) { "?" } else { "" } }${propertiesToQueryString()}"
+    }
 
     private fun propertiesToQueryString(): String = properties.entries.joinToString("&") { (key, value) ->
         if (isSensitivePropertyName(key as String)) {

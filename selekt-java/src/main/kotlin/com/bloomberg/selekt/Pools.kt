@@ -32,8 +32,10 @@ import javax.annotation.concurrent.ThreadSafe
 import kotlin.concurrent.withLock
 
 private const val KEEP_ALIVE_MULTIPLIER = 1.5
+private const val SQLITE_FILE_URI_PREFIX = "file:"
 private const val URI_ESCAPE_LENGTH = 3
 private const val URI_HEX_RADIX = 16
+private val READ_WRITE_URI_MODES = setOf("rw", "rwc")
 
 private val sharedExecutor = ScheduledThreadPoolExecutor(1) {
     Thread(it).apply {
@@ -94,23 +96,42 @@ internal fun DatabaseConfiguration.toPoolConfiguration(path: String): PoolConfig
 
 internal fun String.isInMemoryDatabase(): Boolean = if (this == ":memory:") {
     true
-} else if (startsWith("file:")) {
+} else if (startsWith(SQLITE_FILE_URI_PREFIX)) {
     val uri = substringBefore('#')
-    val uriPath = uri.substringBefore('?').removePrefix("file:").decodeSQLiteUriComponent()
-    val memoryMode = uri.substringAfter('?', "")
-        .splitToSequence('&')
-        .mapNotNull { parameter ->
-            val separator = parameter.indexOf('=')
-            if (separator > 0) {
-                parameter.substring(0, separator).decodeSQLiteUriComponent() to
-                    parameter.substring(separator + 1).decodeSQLiteUriComponent()
-            } else {
-                null
-            }
-        }.lastOrNull { it.first == "mode" }?.second == "memory"
+    val uriPath = uri.substringBefore('?').removePrefix(SQLITE_FILE_URI_PREFIX).decodeSQLiteUriComponent()
+    val memoryMode = sqliteUriParameter(this, "mode") == "memory"
     uriPath == ":memory:" || memoryMode
 } else {
     false
+}
+
+private fun sqliteUriParameter(path: String, name: String): String? = path.substringBefore('#').substringAfter('?', "")
+    .splitToSequence('&')
+    .mapNotNull { parameter ->
+        val separator = parameter.indexOf('=')
+        if (separator > 0) {
+            parameter.substring(0, separator).decodeSQLiteUriComponent() to
+                parameter.substring(separator + 1).decodeSQLiteUriComponent()
+        } else {
+            null
+        }
+    }.lastOrNull { it.first == name }?.second
+
+private fun String.readOnlyUri(): String {
+    if (!startsWith(SQLITE_FILE_URI_PREFIX) || sqliteUriParameter(this, "mode") !in READ_WRITE_URI_MODES) {
+        return this
+    }
+    val uri = substringBefore('#')
+    val queryStart = uri.indexOf('?')
+    val query = uri.substring(queryStart + 1).split('&').joinToString("&") { parameter ->
+        val separator = parameter.indexOf('=')
+        if (separator > 0 && parameter.substring(0, separator).decodeSQLiteUriComponent() == "mode") {
+            parameter.substring(0, separator + 1) + "ro"
+        } else {
+            parameter
+        }
+    }
+    return uri.substring(0, queryStart + 1) + query + substring(uri.length)
 }
 
 private fun String.decodeSQLiteUriComponent(): String {
@@ -177,17 +198,26 @@ internal class SQLConnectionFactory(
 
     override fun makeObject() = makeObject(SQL_OPEN_READONLY)
 
-    override fun makePrimaryObject() = makeObject(SQL_OPEN_READWRITE or SQL_OPEN_CREATE)
+    override fun makePrimaryObject() = makeObject(
+        if (path.startsWith(SQLITE_FILE_URI_PREFIX) && sqliteUriParameter(path, "mode") == "ro") {
+            SQL_OPEN_READONLY
+        } else {
+            SQL_OPEN_READWRITE or SQL_OPEN_CREATE
+        },
+        primary = true
+    )
 
-    private fun makeObject(flags: Int) = busyLock.withLock {
+    private fun makeObject(flags: Int, primary: Boolean = false) = busyLock.withLock {
         SQLConnection(
-            path,
+            // SQLite rejects a write-mode URI with read-only open flags; keep reader permissions read-only.
+            if (primary) { path } else { path.readOnlyUri() },
             sqlite,
             configuration,
             flags,
             random,
             key,
-            ::progressHandlerSetting
+            isPrimary = primary,
+            progressHandlerSetting = ::progressHandlerSetting
         ).also { connection ->
             connections.add(connection)
             val latestProgressHandlerSetting = progressHandlerSetting

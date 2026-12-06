@@ -93,7 +93,7 @@ internal class JdbcConnection(
     @Volatile
     private var closed = false
     private var autoCommit = true
-    private var readOnly = false
+    private var readOnly = connectionURL.isReadOnly
     private var transactionIsolation = Connection.TRANSACTION_SERIALIZABLE
     private var networkTimeout = 0
     private val holdability = ResultSet.CLOSE_CURSORS_AT_COMMIT
