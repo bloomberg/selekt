@@ -429,7 +429,7 @@ internal class JdbcResultSet(
                 ColumnType.FLOAT -> cursor.getDouble(cursorIndex).toInt()
                 ColumnType.STRING -> {
                     val stringValue = cursor.getString(cursorIndex)
-                    TypeMapping.convertFromSQLite(stringValue, Types.INTEGER) as Int
+                    stringValue?.let { TypeMapping.convertTextToInteger(it) } ?: 0
                 }
                 ColumnType.NULL, ColumnType.BLOB -> 0
             }
