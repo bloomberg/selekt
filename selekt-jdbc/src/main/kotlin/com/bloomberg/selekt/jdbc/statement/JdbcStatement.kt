@@ -114,6 +114,24 @@ internal fun String.isWalCheckpoint(): Boolean {
     return name.all { it <= '\u007F' } && name.equals("wal_checkpoint", ignoreCase = true)
 }
 
+// RETURNING is reserved by SQLite. Quoted text, comments and parameters cannot introduce the clause.
+private fun String.hasReturningClause(): Boolean {
+    var index = leadingTokenIndex()
+    while (index < length) {
+        val start = leadingTokenIndex(index, skipEmptyStatements = false)
+        if (getOrNull(start) == ';') {
+            break
+        }
+        val parameterEnd = parameterEnd(start)
+        val end = maxOf(parameterEnd, identifierEnd(start))
+        if (parameterEnd == start && tokenEqualsAt(start, "RETURNING")) {
+            return true
+        }
+        index = maxOf(start + 1, end)
+    }
+    return false
+}
+
 // Direct connection-local function calls must observe the primary connection that executes JDBC writes.
 // SQLite's read-only/column metadata does not expose function names. Tokenize parameters and quoted text
 // as indivisible tokens; a CTE column list cannot be a call to one of these zero-argument functions.
@@ -367,7 +385,10 @@ open class JdbcStatement internal constructor(
             val isReadOnly = connection.withSession {
                 database.compileStatement(sql).use { it.isReadOnly }
             }
-            return if (isReadOnly || sql.isWalCheckpoint()) {
+            val returnsRows = isReadOnly || sql.isWalCheckpoint() || sql.hasReturningClause() && connection.withSession {
+                database.prepare(sql).use { it.columnCount > 0 }
+            }
+            return if (returnsRows) {
                 executeQueryInternal(sql, signal)
                 signalHandedOff = true
                 true
@@ -415,13 +436,17 @@ open class JdbcStatement internal constructor(
         signal: CancellationSignal
     ): ICursor = connection.withSession {
         checkReadOnlyQuery(sql, args)
+        val writesRows = sql.hasReturningClause() && database.compileStatement(sql, args).use { !it.isReadOnly }
+        if (writesRows) {
+            connection.checkWritable()
+        }
         if (sql.isWalCheckpoint()) {
             return@withSession withCancellation(signal, primary = true) {
                 queryUpTo(sql, args, 1, signal)
             }
         }
         connection.ensureTransaction(sql)
-        if (sql.readsConnectionState()) {
+        if (writesRows || sql.readsConnectionState()) {
             return@withSession database.withPrimaryConnection {
                 queryResult(sql, args, signal)
             }

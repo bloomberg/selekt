@@ -57,6 +57,9 @@ internal const val DEFAULT_JDBC_POOL_SIZE = 4
  * - journalMode: SQLite journal mode (DELETE, WAL, MEMORY, etc., default: WAL)
  * - foreignKeys: Enable foreign key constraints (true/false, default: true)
  *
+ * Statements expose rows from writable `RETURNING` clauses through executeQuery or execute/getResultSet.
+ * Generated keys expose a single BIGINT column named GENERATED_KEY, including ResultSetMetaData.
+ *
  * A private in-memory database is released when its final JDBC connection closes. Use an explicitly
  * owned [SelektDataSource] to retain an in-memory database between connections.
  *
