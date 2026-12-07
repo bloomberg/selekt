@@ -31,6 +31,7 @@ import java.sql.DriverManager
 import java.sql.DriverPropertyInfo
 import java.sql.SQLException
 import java.sql.SQLFeatureNotSupportedException
+import java.sql.SQLWarning
 import java.util.Properties
 import java.util.logging.Logger as JulLogger
 import kotlin.concurrent.thread
@@ -42,7 +43,11 @@ internal const val DEFAULT_JDBC_CURSOR_WINDOW_BYTE_SIZE = DatabaseConfiguration.
 internal const val DEFAULT_JDBC_POOL_SIZE = 4
 
 /**
- * Supports the URL format: jdbc:sqlite:path/to/database.sqlite[?properties]
+ * Supports the URL format: jdbc:sqlite:path/to/database.sqlite[?properties]. SQLite `file:` URIs retain their
+ * full query for primary opens and cache identity. Secondary connections replace `mode=rw`/`mode=rwc` with `mode=ro`
+ * while preserving other URI content. `mode=ro` opens a read-only database without changing its journal mode.
+ * Duplicate decoded `mode` parameters in `file:` URIs are unsupported.
+ * Classpath resource URLs are unsupported. Unknown URL properties produce connection warnings.
  *
  * Supported connection properties:
  * - poolSize: Maximum connection pool size (integer, default: 4)
@@ -126,7 +131,13 @@ class SelektDriver : Driver {
             canonicalizeConnectionProperties(mergedProperties)
             val sharedDatabase = getOrCreateDatabase(connectionURL, mergedProperties)
             runCatching {
-                JdbcConnection(sharedDatabase, connectionURL, mergedProperties)
+                JdbcConnection(sharedDatabase, connectionURL, mergedProperties).also {
+                    warnAboutUnknownUrlProperties(
+                        it,
+                        connectionURL,
+                        getPropertyInfo(url, info).map { property -> property.name }
+                    )
+                }
             }.getOrElse {
                 runCatching(sharedDatabase::releaseConnection)
                 throw it
@@ -231,7 +242,9 @@ class SelektDriver : Driver {
         connectionURL: ConnectionURL,
         properties: Properties
     ): SQLDatabase {
-        val configuration = buildDatabaseConfiguration(properties)
+        val configuration = buildDatabaseConfiguration(properties).let {
+            if (connectionURL.isReadOnly) { it.copy(journalMode = null) } else { it }
+        }
         val sqlite = object : com.bloomberg.selekt.SQLite(
             externalSQLiteSingleton()
         ) {
@@ -337,4 +350,19 @@ internal fun Properties.getNonNegativeLongProperty(name: String): Long? = getPro
     val parsedValue = requireNotNull(value.toLongOrNull()) { "$name must be a 64-bit integer" }
     require(parsedValue >= 0L) { "$name must be non-negative" }
     parsedValue
+}
+
+internal fun warnAboutUnknownUrlProperties(
+    connection: JdbcConnection,
+    url: ConnectionURL,
+    supportedProperties: Collection<String>
+) {
+    val supported = supportedProperties.toMutableSet()
+    if (url.databasePath.startsWith("file:")) {
+        supported.addAll(listOf("mode", "cache", "immutable", "nolock", "psow", "vfs", "modeof", "8_3_names"))
+    }
+    url.properties.stringPropertyNames().filterNot(supported::contains).sorted().forEach { name ->
+        connection.addWarning(SQLWarning("Unrecognised JDBC URL property '$name'; it may be ignored"))
+        LoggerFactory.getLogger(SelektDriver::class.java).warn("Unrecognised JDBC URL property '{}'", name)
+    }
 }

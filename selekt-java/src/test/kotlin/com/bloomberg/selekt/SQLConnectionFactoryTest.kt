@@ -45,6 +45,46 @@ private const val DB = 1L
 
 internal class SQLConnectionFactoryTest {
     @Test
+    fun readWriteUriSecondaryUsesReadOnlyModeAndPreservesOtherUriContent() {
+        listOf(
+            "mode=rw" to "mode=ro",
+            "mode=rwc" to "mode=ro",
+            "m%6Fde=rwc%00ignored" to "m%6Fde=ro"
+        ).forEach { (mode, readOnlyMode) ->
+            val sqlite = mockSqliteForFactory()
+            val path = "file:readwrite.db?other=%3F%26%3D&$mode#ignored?mode=memory"
+            val readerPath = "file:readwrite.db?other=%3F%26%3D&$readOnlyMode#ignored?mode=memory"
+            val factory = SQLConnectionFactory(path, sqlite, databaseConfiguration, CommonThreadLocalRandom, null)
+            factory.makePrimaryObject().use { primary ->
+                assertTrue(primary.isPrimary)
+                assertFalse(primary.isReadOnly)
+            }
+            factory.makeObject().use { secondary ->
+                assertFalse(secondary.isPrimary)
+                assertTrue(secondary.isReadOnly)
+            }
+            verify(sqlite).openV2(eq(path), eq(SQL_OPEN_READWRITE or SQL_OPEN_CREATE), any<LongArray>())
+            verify(sqlite).openV2(eq(readerPath), eq(SQL_OPEN_READONLY), any<LongArray>())
+        }
+    }
+
+    @Test
+    fun readOnlyPrimaryAndSecondaryKeepTheirDistinctPoolRoles() {
+        val sqlite = mockSqliteForFactory()
+        val path = "file:readonly.db?mode=ro"
+        val factory = SQLConnectionFactory(path, sqlite, databaseConfiguration, CommonThreadLocalRandom, null)
+        factory.makePrimaryObject().use { primary ->
+            assertTrue(primary.isPrimary)
+            assertTrue(primary.isReadOnly)
+        }
+        factory.makeObject().use { secondary ->
+            assertFalse(secondary.isPrimary)
+            assertTrue(secondary.isReadOnly)
+        }
+        verify(sqlite, times(2)).openV2(eq(path), eq(SQL_OPEN_READONLY), any<LongArray>())
+    }
+
+    @Test
     fun closeReleasesKeyOnce() {
         val sqlite = mock<IExternalSQLite>()
         val key = DatabaseKey(sqlite, 1L, DatabaseKey.AES_256_LENGTH_BYTES)
