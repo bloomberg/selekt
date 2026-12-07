@@ -336,6 +336,7 @@ open class JdbcStatement internal constructor(
         }
     }
 
+    /** Returns the rows changed by [sql], including multi-row and ignored INSERTs. */
     override fun executeUpdate(sql: String): Int {
         checkClosed()
         connection.checkWritable()
@@ -517,12 +518,16 @@ open class JdbcStatement internal constructor(
 
     private fun executeWrite(sql: String, statement: ISQLStatement) {
         if (isInsertSql(sql)) {
-            lastGeneratedKey = statement.executeInsert()
-            statementState.updateCount = 1
+            statementState.updateCount = executeInsert(sql)
         } else {
             lastGeneratedKey = -1L
             statementState.updateCount = statement.executeUpdateDelete()
         }
+    }
+
+    private fun executeInsert(sql: String): Int = database.executeInsertWithResult(sql).let {
+        lastGeneratedKey = it.lastInsertedRowId
+        it.changedRowCount
     }
 
     override fun close() {
@@ -711,14 +716,11 @@ open class JdbcStatement internal constructor(
                 validateBatchSql(sql)
                 connection.checkWritable()
                 connection.ensureTransaction(sql)
-                val count = database.compileStatement(sql).use {
-                    if (isInsertSql(sql)) {
-                        lastGeneratedKey = it.executeInsert()
-                        1
-                    } else {
-                        lastGeneratedKey = -1L
-                        it.executeUpdateDelete()
-                    }
+                val count = if (isInsertSql(sql)) {
+                    executeInsert(sql)
+                } else {
+                    lastGeneratedKey = -1L
+                    database.compileStatement(sql).use { it.executeUpdateDelete() }
                 }
                 results.add(count)
             }.onFailure { e ->

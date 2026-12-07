@@ -82,6 +82,10 @@ internal interface SQLExecutor : BatchSQLExecutor {
         additionalOnClose: (() -> Unit)? = null
     ): ForwardCursor
 
+    fun executeForInsertResult(sql: String, bindArgs: Array<out Any?> = EMPTY_ARRAY): SQLInsertResult
+
+    fun executeForInsertResult(sql: String, bindArgs: ParameterRow): SQLInsertResult
+
     fun executeForLastInsertedRowId(sql: String, bindArgs: Array<out Any?> = EMPTY_ARRAY): Long
 
     fun executeForLastInsertedRowId(sql: String, bindArgs: ParameterRow): Long

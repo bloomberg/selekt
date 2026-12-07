@@ -17,8 +17,10 @@
 package com.bloomberg.selekt.jdbc.connection
 
 import com.bloomberg.selekt.ISQLRawStatement
+import com.bloomberg.selekt.ParameterRow
 import com.bloomberg.selekt.SQLDatabase
 import com.bloomberg.selekt.SQLDatabaseSession
+import com.bloomberg.selekt.SQLInsertResult
 import com.bloomberg.selekt.SQLitePragma
 import com.bloomberg.selekt.jdbc.statement.JdbcPreparedStatement
 import com.bloomberg.selekt.jdbc.statement.JdbcStatement
@@ -1411,6 +1413,7 @@ internal class JdbcConnectionTest {
 
     @Test
     fun preparedStatementPoolResetsCallerAndExecutionState() {
+        whenever(mockDatabase.executeInsertWithResult(any<String>(), any<ParameterRow>())) doReturn SQLInsertResult(1, 0L)
         val sql = "INSERT INTO audit_probe DEFAULT VALUES"
         val preparedStatement = connection.prepareStatement(sql).apply {
             maxRows = 7

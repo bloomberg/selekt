@@ -380,8 +380,10 @@ internal class JdbcPreparedStatement private constructor(
     }
 
     private fun executeBoundUpdate(): Int = if (isInsertSql(sql)) {
-        lastGeneratedKey = database.executePreparedInsert(sql, parameterRow)
-        1
+        database.executeInsertWithResult(sql, parameterRow).let {
+            lastGeneratedKey = it.lastInsertedRowId
+            it.changedRowCount
+        }
     } else {
         database.executePreparedUpdateDelete(sql, parameterRow).also { _ ->
             lastGeneratedKey = -1L

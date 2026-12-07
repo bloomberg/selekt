@@ -446,19 +446,25 @@ internal class SQLConnection(
         }
     }
 
-    override fun executeForLastInsertedRowId(sql: String, bindArgs: Array<out Any?>) = withPreparedStatement(sql, bindArgs) {
-        lastInsertedRowId()
+    override fun executeForInsertResult(sql: String, bindArgs: Array<out Any?>) =
+        withPreparedStatement(sql, bindArgs) { insertResult() }
+
+    override fun executeForInsertResult(sql: String, bindArgs: ParameterRow) =
+        withPreparedStatement(sql, bindArgs) { insertResult() }
+
+    override fun executeForLastInsertedRowId(sql: String, bindArgs: Array<out Any?>) =
+        withPreparedStatement(sql, bindArgs) { lastInsertedRowId() }
+
+    override fun executeForLastInsertedRowId(sql: String, bindArgs: ParameterRow) =
+        withPreparedStatement(sql, bindArgs) { lastInsertedRowId() }
+
+    private fun SQLPreparedStatement.insertResult() = changedRowCount().let { count ->
+        SQLInsertResult(count, lastInsertedRowId(count))
     }
 
-    override fun executeForLastInsertedRowId(sql: String, bindArgs: ParameterRow) = withPreparedStatement(sql, bindArgs) {
-        lastInsertedRowId()
-    }
+    private fun SQLPreparedStatement.lastInsertedRowId() = lastInsertedRowId(changedRowCount())
 
-    private fun SQLPreparedStatement.lastInsertedRowId() = if (SQL_DONE == step() && sqlite.changes(databaseHandle) > 0) {
-        sqlite.lastInsertRowId(databaseHandle)
-    } else {
-        -1L
-    }
+    private fun lastInsertedRowId(count: Int) = if (count > 0) { sqlite.lastInsertRowId(databaseHandle) } else { -1L }
 
     override fun executeForInt(sql: String, bindArgs: Array<out Any?>) = withPreparedStatement(sql, bindArgs) {
         step()
