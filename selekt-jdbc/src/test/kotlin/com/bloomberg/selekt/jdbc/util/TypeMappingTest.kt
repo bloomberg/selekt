@@ -142,10 +142,10 @@ internal class TypeMappingTest {
 
     @Test
     fun getJavaClassName() {
-        assertEquals(Boolean::class.java.name, TypeMapping.getJavaClassName(Types.BOOLEAN))
-        assertEquals(Int::class.java.name, TypeMapping.getJavaClassName(Types.INTEGER))
-        assertEquals(Long::class.java.name, TypeMapping.getJavaClassName(Types.BIGINT))
-        assertEquals(Double::class.java.name, TypeMapping.getJavaClassName(Types.DOUBLE))
+        assertEquals(Boolean::class.javaObjectType.name, TypeMapping.getJavaClassName(Types.BOOLEAN))
+        assertEquals(Int::class.javaObjectType.name, TypeMapping.getJavaClassName(Types.INTEGER))
+        assertEquals(Long::class.javaObjectType.name, TypeMapping.getJavaClassName(Types.BIGINT))
+        assertEquals(Double::class.javaObjectType.name, TypeMapping.getJavaClassName(Types.DOUBLE))
         assertEquals(String::class.java.name, TypeMapping.getJavaClassName(Types.VARCHAR))
         assertEquals(ByteArray::class.java.name, TypeMapping.getJavaClassName(Types.VARBINARY))
     }
@@ -375,10 +375,10 @@ internal class TypeMappingTest {
 
     @Test
     fun getJavaClassNameAdditionalTypes() {
-        assertEquals(Byte::class.java.name, TypeMapping.getJavaClassName(Types.TINYINT))
-        assertEquals(Short::class.java.name, TypeMapping.getJavaClassName(Types.SMALLINT))
-        assertEquals(Float::class.java.name, TypeMapping.getJavaClassName(Types.FLOAT))
-        assertEquals(Float::class.java.name, TypeMapping.getJavaClassName(Types.REAL))
+        assertEquals(Byte::class.javaObjectType.name, TypeMapping.getJavaClassName(Types.TINYINT))
+        assertEquals(Short::class.javaObjectType.name, TypeMapping.getJavaClassName(Types.SMALLINT))
+        assertEquals(Float::class.javaObjectType.name, TypeMapping.getJavaClassName(Types.FLOAT))
+        assertEquals(Float::class.javaObjectType.name, TypeMapping.getJavaClassName(Types.REAL))
         assertEquals(BigDecimal::class.java.name, TypeMapping.getJavaClassName(Types.NUMERIC))
         assertEquals(BigDecimal::class.java.name, TypeMapping.getJavaClassName(Types.DECIMAL))
         assertEquals(String::class.java.name, TypeMapping.getJavaClassName(Types.CHAR))

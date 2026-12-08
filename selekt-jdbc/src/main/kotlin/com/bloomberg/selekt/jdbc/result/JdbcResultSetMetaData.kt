@@ -17,7 +17,9 @@
 package com.bloomberg.selekt.jdbc.result
 
 import com.bloomberg.selekt.ICursor
+import com.bloomberg.selekt.ColumnType
 import com.bloomberg.selekt.jdbc.util.TypeMapping
+import java.sql.Connection
 import java.sql.ResultSetMetaData
 import java.sql.SQLException
 import java.sql.Types
@@ -28,8 +30,11 @@ import javax.annotation.concurrent.NotThreadSafe
  */
 @NotThreadSafe
 internal class JdbcResultSetMetaData(
-    private val cursor: ICursor
+    private val cursor: ICursor,
+    connection: Connection? = null
 ) : ResultSetMetaData {
+    private val schemaMetadata = connection?.let(::JdbcSchemaMetadata)
+
     companion object {
         private const val BIGINT_DISPLAY_SIZE = 20
         private const val DOUBLE_DISPLAY_SIZE = 24
@@ -39,7 +44,7 @@ internal class JdbcResultSetMetaData(
 
     override fun isAutoIncrement(column: Int): Boolean {
         validateColumnIndex(column)
-        return false
+        return schemaMetadata?.column(cursor.columnMetadata(column - 1))?.autoIncrement ?: false
     }
 
     override fun isCaseSensitive(column: Int): Boolean {
@@ -59,7 +64,8 @@ internal class JdbcResultSetMetaData(
 
     override fun isNullable(column: Int): Int {
         validateColumnIndex(column)
-        return ResultSetMetaData.columnNullableUnknown
+        return schemaMetadata?.column(cursor.columnMetadata(column - 1))?.nullable
+            ?: ResultSetMetaData.columnNullableUnknown
     }
 
     override fun isSigned(column: Int): Boolean {
@@ -96,13 +102,21 @@ internal class JdbcResultSetMetaData(
 
     override fun getPrecision(column: Int): Int {
         validateColumnIndex(column)
-        return TypeMapping.getPrecision(getColumnType(column))
+        return declaredSize(column, 0) ?: TypeMapping.getPrecision(getColumnType(column))
     }
 
     override fun getScale(column: Int): Int {
         validateColumnIndex(column)
-        return TypeMapping.getScale(getColumnType(column))
+        return declaredSize(column, 1) ?: if (declaredSize(column, 0) != null) {
+            0
+        } else {
+            TypeMapping.getScale(getColumnType(column))
+        }
     }
+
+    private fun declaredSize(column: Int, index: Int): Int? = cursor.columnMetadata(column - 1)?.declaredType
+        ?.substringAfter('(', "")?.substringBefore(')')?.split(',')?.getOrNull(index)
+        ?.trim()?.toIntOrNull()?.takeIf { it >= 0 }
 
     override fun getTableName(column: Int): String {
         validateColumnIndex(column)
@@ -149,9 +163,15 @@ internal class JdbcResultSetMetaData(
         return false
     }
 
+    /** Uses the current SQLite storage class when available, matching the objects returned by getObject. */
     override fun getColumnClassName(column: Int): String {
         validateColumnIndex(column)
-        val jdbcType = getColumnType(column)
+        val storageType = if (hasCurrentRow()) {
+            cursor.type(column - 1).takeUnless { it == ColumnType.NULL }
+        } else {
+            null
+        }
+        val jdbcType = storageType?.let(TypeMapping::toJdbcType) ?: getColumnType(column)
         return TypeMapping.getJavaClassName(jdbcType)
     }
 

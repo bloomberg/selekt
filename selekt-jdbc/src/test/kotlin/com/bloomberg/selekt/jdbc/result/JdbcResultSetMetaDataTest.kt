@@ -93,10 +93,10 @@ internal class JdbcResultSetMetaDataTest {
 
     @Test
     fun getColumnClassName(): Unit = metaData.run {
-        assertEquals(Long::class.java.name, getColumnClassName(1))
+        assertEquals(Long::class.javaObjectType.name, getColumnClassName(1))
         assertEquals(String::class.java.name, getColumnClassName(2))
-        assertEquals(Long::class.java.name, getColumnClassName(3))
-        assertEquals(Double::class.java.name, getColumnClassName(4))
+        assertEquals(Long::class.javaObjectType.name, getColumnClassName(3))
+        assertEquals(Double::class.javaObjectType.name, getColumnClassName(4))
     }
 
     @Test
