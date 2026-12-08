@@ -70,12 +70,12 @@ internal class SharedDatabase(
     }
 
     /**
-     * Rejects attempts to hand an active transaction to another thread.
+     * Records sequential handoff so competing connections are still rejected on the transaction's active thread.
      */
-    fun checkTransactionThread(owner: Any) = transactionOwnerLock.withLock {
+    fun recordTransactionAccess(owner: Any) = transactionOwnerLock.withLock {
         val currentOwner = transactionOwner
         if (currentOwner?.token === owner && currentOwner.thread !== Thread.currentThread()) {
-            throw SQLException("JDBC connection transaction is owned by another thread")
+            transactionOwner = currentOwner.copy(thread = Thread.currentThread())
         }
     }
 

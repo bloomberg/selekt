@@ -387,18 +387,18 @@ internal class JdbcTransactionOwnershipTest {
     }
 
     @Test
-    fun transactionRejectsSequentialThreadHandoff() = assertTransactionRejectsSequentialThreadHandoff(
+    fun transactionAllowsSequentialThreadHandoff() = assertTransactionAllowsSequentialThreadHandoff(
         "thread-handoff",
         ::startPlatformThread
     )
 
     @Test
-    fun transactionRejectsSequentialVirtualThreadHandoff() {
+    fun transactionAllowsSequentialVirtualThreadHandoff() {
         assumeVirtualThreads()
-        assertTransactionRejectsSequentialThreadHandoff("virtual-thread-handoff", ::startVirtualThread)
+        assertTransactionAllowsSequentialThreadHandoff("virtual-thread-handoff", ::startVirtualThread)
     }
 
-    private fun assertTransactionRejectsSequentialThreadHandoff(
+    private fun assertTransactionAllowsSequentialThreadHandoff(
         databaseName: String,
         startThread: (Runnable) -> Thread
     ) {
@@ -414,8 +414,7 @@ internal class JdbcTransactionOwnershipTest {
                 startThread(Runnable {
                     runCatching(connection::rollback).onFailure(failure::set)
                 }).join()
-                assertTrue(failure.get() is SQLException)
-                assertTrue(failure.get()?.message.orEmpty().contains("owned by another thread"))
+                assertNull(failure.get())
                 assertEquals(0, rowCount(observer))
                 connection.rollback()
                 assertEquals(0, rowCount(connection))
@@ -468,6 +467,62 @@ internal class JdbcTransactionOwnershipTest {
                 assertEquals(1, rowCount(second))
             }
         }
+    }
+
+    @Test
+    fun transactionCanCommitWithAPreparedStatementOnAnotherThread() {
+        val url = newDatabaseUrl("commit-handoff")
+        createSchema(url)
+        DriverManager.getConnection(url).use { connection ->
+            connection.autoCommit = false
+            connection.prepareStatement("INSERT INTO test(value) VALUES (?)").use { statement ->
+                statement.setString(1, "first")
+                statement.executeUpdate()
+                runOnAnotherThread {
+                    statement.setString(1, "second")
+                    assertEquals(1, statement.executeUpdate())
+                    assertEquals(2, rowCount(connection))
+                    connection.commit()
+                }
+            }
+            connection.autoCommit = true
+            assertEquals(2, rowCount(connection))
+        }
+    }
+
+    @Test
+    fun movedTransactionRejectsCompetingConnectionOnItsCurrentThread() {
+        val url = newDatabaseUrl("current-thread-owner")
+        createSchema(url)
+        DriverManager.getConnection(url).use { owner ->
+            DriverManager.getConnection(url).use { competitor ->
+                owner.autoCommit = false
+                insertValue(owner)
+                runOnAnotherThread {
+                    assertEquals(1, rowCount(owner))
+                    val failure = assertFailsWith<SQLException> { insertValue(competitor) }
+                    assertTrue(failure.message.orEmpty().contains("owned by another JDBC connection"))
+                    owner.rollback()
+                }
+                assertEquals(0, rowCount(competitor))
+            }
+        }
+    }
+
+    private fun insertValue(connection: Connection) {
+        connection.createStatement().use { it.executeUpdate("INSERT INTO test(value) VALUES ('value')") }
+    }
+
+    private fun runOnAnotherThread(block: () -> Unit) {
+        val failure = AtomicReference<Throwable?>()
+        val worker = startPlatformThread(Runnable { runCatching(block).onFailure(failure::set) })
+        worker.join(2_000)
+        if (worker.isAlive) {
+            worker.interrupt()
+            worker.join(2_000)
+        }
+        assertFalse(worker.isAlive)
+        failure.get()?.let { throw it }
     }
 
     private fun startPlatformThread(task: Runnable): Thread = Thread(task).apply { start() }
