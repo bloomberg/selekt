@@ -1150,6 +1150,7 @@ internal class JdbcDatabaseMetaDataTest {
             var index = 0
             whenever(it.moveToNext()) doAnswer { index++ == 0 }
             whenever(it.columnIndex("TABLE_NAME")).doReturn(0)
+            whenever(it.columnNames()).doReturn(arrayOf("TABLE_NAME"))
             whenever(it.isNull(any())).doReturn(false)
             whenever(it.getString(0)).doReturn("victim")
             whenever(it.columnCount).doReturn(1)
@@ -1163,6 +1164,7 @@ internal class JdbcDatabaseMetaDataTest {
             var index = 0
             whenever(it.moveToNext()) doAnswer { index++ == 0 }
             whenever(it.columnIndex("name")).doReturn(0)
+            whenever(it.columnNames()).doReturn(arrayOf("name", "type", "notnull", "dflt_value", "pk"))
             whenever(it.columnIndex("type")).doReturn(1)
             whenever(it.columnIndex("notnull")).doReturn(2)
             whenever(it.columnIndex("dflt_value")).doReturn(3)
