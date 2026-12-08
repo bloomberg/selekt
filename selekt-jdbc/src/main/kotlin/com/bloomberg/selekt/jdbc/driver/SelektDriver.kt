@@ -46,6 +46,8 @@ internal const val DEFAULT_JDBC_POOL_SIZE = 4
  *
  * Supported connection properties:
  * - poolSize: Maximum connection pool size (integer, default: 4)
+ * - borrowWaitTimeoutMillis: Primary connection wait in milliseconds (long, -1 to Long.MAX_VALUE;
+ *   defaults to busyTimeout; -1 waits indefinitely, 0 fails immediately if the primary is unavailable)
  * - busyTimeout: SQLite busy timeout in milliseconds (integer, default: 2500)
  * - pageCacheSizeKiB: Approximate page-cache size per physical connection in KiB, applied as a negative SQLite
  *   `PRAGMA cache_size` value so SQLite interprets it as KiB rather than pages (positive integer, optional)
@@ -84,6 +86,7 @@ class SelektDriver : Driver {
         private const val PROPERTY_KEY = "key"
         private const val PROPERTY_POOL_SIZE = "poolSize"
         private const val PROPERTY_BUSY_TIMEOUT = "busyTimeout"
+        private const val PROPERTY_BORROW_WAIT_TIMEOUT = "borrowWaitTimeoutMillis"
         private const val PROPERTY_PAGE_CACHE_SIZE_KIB = "pageCacheSizeKiB"
         private const val PROPERTY_MMAP_SIZE_BYTES = "mmapSizeBytes"
         private const val PROPERTY_CURSOR_WINDOW_SIZE = "cursorWindowSize"
@@ -168,6 +171,7 @@ class SelektDriver : Driver {
                 description = "SQLite busy timeout in milliseconds"
                 required = false
             },
+            borrowWaitPropertyInfo(mergeProperties(ConnectionURL.parse(url).properties, info)),
             DriverPropertyInfo(
                 PROPERTY_PAGE_CACHE_SIZE_KIB,
                 info.getProperty(PROPERTY_PAGE_CACHE_SIZE_KIB)
@@ -204,6 +208,17 @@ class SelektDriver : Driver {
                 choices = BOOLEAN_CHOICES
             }
         )
+    }
+
+    private fun borrowWaitPropertyInfo(info: Properties): DriverPropertyInfo = DriverPropertyInfo(
+        PROPERTY_BORROW_WAIT_TIMEOUT,
+        info.getProperty(PROPERTY_BORROW_WAIT_TIMEOUT, info.getProperty(
+            PROPERTY_BUSY_TIMEOUT, DatabaseConfiguration.COMMON_BUSY_TIMEOUT_MILLIS.toString()
+        ))
+    ).apply {
+        description = "Primary connection wait in milliseconds, from -1 to ${Long.MAX_VALUE}; " +
+            "-1 waits indefinitely, 0 fails immediately if unavailable; defaults to busyTimeout"
+        required = false
     }
 
     override fun getMajorVersion(): Int = MAJOR_VERSION
@@ -270,6 +285,7 @@ class SelektDriver : Driver {
             maxConnectionPoolSize = poolSize,
             journalMode = journalMode,
             busyTimeoutMillis = busyTimeout,
+            borrowWaitTimeoutMillis = getBorrowWaitTimeoutProperty(busyTimeout.toLong()),
             pageCacheSizeKiB = pageCacheSizeKiB,
             mmapSizeBytes = getNonNegativeLongProperty(PROPERTY_MMAP_SIZE_BYTES),
             foreignKeys = getStrictBooleanProperty(PROPERTY_FOREIGN_KEYS, true),
@@ -309,6 +325,7 @@ class SelektDriver : Driver {
     ): String {
         val propertiesString = listOf(
             PROPERTY_BUSY_TIMEOUT,
+            PROPERTY_BORROW_WAIT_TIMEOUT,
             PROPERTY_PAGE_CACHE_SIZE_KIB,
             PROPERTY_MMAP_SIZE_BYTES,
             PROPERTY_CURSOR_WINDOW_SIZE,
@@ -338,3 +355,10 @@ internal fun Properties.getNonNegativeLongProperty(name: String): Long? = getPro
     require(parsedValue >= 0L) { "$name must be non-negative" }
     parsedValue
 }
+
+internal fun Properties.getBorrowWaitTimeoutProperty(defaultValue: Long): Long =
+    getProperty("borrowWaitTimeoutMillis")?.let { value ->
+        val parsed = requireNotNull(value.toLongOrNull()) { "borrowWaitTimeoutMillis must be a 64-bit integer" }
+        require(parsed >= -1L) { "borrowWaitTimeoutMillis must be non-negative or -1" }
+        parsed
+    } ?: defaultValue
