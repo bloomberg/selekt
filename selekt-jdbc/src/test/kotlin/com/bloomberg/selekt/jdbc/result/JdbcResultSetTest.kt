@@ -283,6 +283,102 @@ internal class JdbcResultSetTest {
     }
 
     @Test
+    fun typedNumericTextUsesOneTypeProbeAndOneValueRead() {
+        val cursor = mock<ICursor> {
+            whenever(it.columnCount) doReturn 1
+            whenever(it.type(0)) doReturn ColumnType.STRING
+            whenever(it.getString(0)) doReturn "7"
+        }
+
+        assertEquals(7, JdbcResultSet(cursor, mockStatement).getObject(1, Int::class.javaObjectType))
+
+        verify(cursor).type(0)
+        verify(cursor).getString(0)
+        verify(cursor, never()).isNull(0)
+        verify(cursor, never()).getInt(0)
+    }
+
+    @Test
+    fun typedTemporalAndDecimalTextUseOneTypeProbeAndOneValueRead() {
+        listOf(
+            Triple(LocalDate::class.java, "2024-03-05", LocalDate.of(2024, 3, 5)),
+            Triple(BigDecimal::class.java, "123.45", BigDecimal("123.45")),
+            Triple(Date::class.java, "2024-03-05", Date.valueOf("2024-03-05")),
+            Triple(Time::class.java, "06:07:08", Time.valueOf("06:07:08")),
+            Triple(Timestamp::class.java, "2024-03-05 06:07:08", Timestamp.valueOf("2024-03-05 06:07:08")),
+            Triple(LocalTime::class.java, "06:07:08", LocalTime.of(6, 7, 8)),
+            Triple(LocalDateTime::class.java, "2024-03-05 06:07:08", LocalDateTime.of(2024, 3, 5, 6, 7, 8))
+        ).forEach { (type, text, expected) ->
+            val cursor = mock<ICursor> {
+                whenever(it.columnCount) doReturn 1
+                whenever(it.type(0)) doReturn ColumnType.STRING
+                whenever(it.getString(0)) doReturn text
+            }
+            val rows = JdbcResultSet(cursor, mockStatement)
+
+            assertEquals(expected, rows.getObject(1, type))
+            assertFalse(rows.wasNull())
+
+            verify(cursor).type(0)
+            verify(cursor).getString(0)
+            verify(cursor, never()).isNull(0)
+            verify(cursor, never()).getDouble(0)
+        }
+    }
+
+    @Test
+    fun nonFiniteNativeValuesCannotConvertToIntegralOrDecimalTargets() {
+        listOf(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY).forEach { value ->
+            listOf(
+                Byte::class.javaObjectType, Byte::class.java, Short::class.javaObjectType, Short::class.java,
+                Int::class.javaObjectType, Int::class.java, Long::class.javaObjectType, Long::class.java,
+                BigDecimal::class.java
+            ).forEach { type ->
+                val cursor = mock<ICursor> {
+                    whenever(it.columnCount) doReturn 1
+                    whenever(it.type(0)) doReturn ColumnType.FLOAT
+                    whenever(it.getDouble(0)) doReturn value
+                }
+                val rows = JdbcResultSet(cursor, mockStatement)
+
+                val failure = assertFailsWith<SQLException> { rows.getObject(1, type) }
+                assertEquals("22018", failure.sqlState)
+                assertFalse(rows.wasNull())
+
+                verify(cursor).type(0)
+                verify(cursor).getDouble(0)
+                verify(cursor, never()).isNull(0)
+            }
+        }
+    }
+
+    @Test
+    fun failedTypedTextConversionsUseOneTypeProbeAndOneValueRead() {
+        listOf(
+            Int::class.javaObjectType, BigDecimal::class.java, Date::class.java, Time::class.java,
+            Timestamp::class.java, LocalDate::class.java, LocalTime::class.java, LocalDateTime::class.java,
+            Char::class.java
+        ).forEach { type ->
+            val cursor = mock<ICursor> {
+                whenever(it.columnCount) doReturn 1
+                whenever(it.type(0)) doReturn ColumnType.STRING
+                whenever(it.getString(0)) doReturn "invalid"
+            }
+            val rows = JdbcResultSet(cursor, mockStatement)
+
+            val failure = assertFailsWith<SQLException> { rows.getObject(1, type) }
+            assertEquals("22018", failure.sqlState)
+            assertFalse(rows.wasNull())
+
+            verify(cursor).type(0)
+            verify(cursor).getString(0)
+            verify(cursor, never()).isNull(0)
+            verify(cursor, never()).getInt(0)
+            verify(cursor, never()).getDouble(0)
+        }
+    }
+
+    @Test
     fun nullGetterUsesOneTypeProbeAndNoValueRead() {
         val cursor = mock<ICursor> {
             whenever(it.columnCount) doReturn 1
