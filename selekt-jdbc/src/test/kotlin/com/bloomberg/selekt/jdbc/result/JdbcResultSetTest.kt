@@ -207,13 +207,13 @@ internal class JdbcResultSetTest {
     }
 
     @Test
-    fun temporalGettersReturnNullForUnparseableValues() {
+    fun temporalGettersThrowForUnparseableValues() {
         whenever(mockCursor.isNull(1)) doReturn false
         whenever(mockCursor.getString(1)) doReturn "not-a-temporal-value"
 
-        assertNull(resultSet.getDate(2))
-        assertNull(resultSet.getTime(2))
-        assertNull(resultSet.getTimestamp(2))
+        assertFailsWith<SQLException> { resultSet.getDate(2) }
+        assertFailsWith<SQLException> { resultSet.getTime(2) }
+        assertFailsWith<SQLException> { resultSet.getTimestamp(2) }
     }
 
     @Test
@@ -819,6 +819,7 @@ internal class JdbcResultSetTest {
 
     @Test
     fun getDateNull() {
+        whenever(mockCursor.type(1)) doReturn ColumnType.NULL
         whenever(mockCursor.isNull(1)) doReturn true
         assertNull(resultSet.getDate(2))
         assertTrue(resultSet.wasNull())
@@ -826,6 +827,7 @@ internal class JdbcResultSetTest {
 
     @Test
     fun getTimeNull() {
+        whenever(mockCursor.type(1)) doReturn ColumnType.NULL
         whenever(mockCursor.isNull(1)) doReturn true
         assertNull(resultSet.getTime(2))
         assertTrue(resultSet.wasNull())
@@ -833,6 +835,7 @@ internal class JdbcResultSetTest {
 
     @Test
     fun getTimestampNull() {
+        whenever(mockCursor.type(1)) doReturn ColumnType.NULL
         whenever(mockCursor.isNull(1)) doReturn true
         assertNull(resultSet.getTimestamp(2))
         assertTrue(resultSet.wasNull())

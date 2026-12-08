@@ -20,11 +20,13 @@ import com.bloomberg.selekt.jdbc.FUZZ_TEST_TIMEOUT_MINUTES
 import com.code_intelligence.jazzer.junit.FuzzTest
 import java.math.BigDecimal
 import java.sql.Date
+import java.sql.SQLDataException
 import java.sql.Time
 import java.sql.Timestamp
 import java.sql.Types
 import java.util.concurrent.TimeUnit
 import java.util.stream.Stream
+import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Timeout
@@ -39,9 +41,14 @@ internal class TypeMappingFuzzTest {
 
         val value = input.toString(Charsets.UTF_8)
         TARGET_TYPES.forEach { jdbcType ->
-            val converted = TypeMapping.convertFromSQLite(value, jdbcType)
-            assertExpectedType(jdbcType, converted)
-            TypeMapping.convertToSQLite(converted)
+            try {
+                val converted = TypeMapping.convertFromSQLite(value, jdbcType)
+                assertExpectedType(jdbcType, converted)
+                TypeMapping.convertToSQLite(converted)
+            } catch (exception: SQLDataException) {
+                assertTrue(jdbcType in intArrayOf(Types.DATE, Types.TIME, Types.TIMESTAMP))
+                assertEquals("22007", exception.sqlState)
+            }
         }
         assertTrue(TypeMapping.convertToSQLite(value) === value)
     }
@@ -57,9 +64,9 @@ internal class TypeMappingFuzzTest {
             Types.DOUBLE -> assertIs<Double>(value)
             Types.NUMERIC -> assertIs<BigDecimal>(value)
             Types.VARCHAR -> assertIs<String>(value)
-            Types.DATE -> assertTrue(value == null || value is Date)
-            Types.TIME -> assertTrue(value == null || value is Time)
-            Types.TIMESTAMP -> assertTrue(value == null || value is Timestamp)
+            Types.DATE -> assertIs<Date>(value)
+            Types.TIME -> assertIs<Time>(value)
+            Types.TIMESTAMP -> assertIs<Timestamp>(value)
             Types.VARBINARY -> assertIs<ByteArray>(value)
         }
     }

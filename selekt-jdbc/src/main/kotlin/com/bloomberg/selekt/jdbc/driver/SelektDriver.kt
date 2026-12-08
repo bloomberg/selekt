@@ -59,6 +59,11 @@ internal const val DEFAULT_JDBC_POOL_SIZE = 4
  * - journalMode: SQLite journal mode (DELETE, WAL, MEMORY, etc., default: WAL)
  * - foreignKeys: Enable foreign key constraints (true/false, default: true)
  *
+ * Calendar arguments control temporal text time zones without mutating the Calendar. Invalid temporal
+ * values raise SQLException; SQL NULL alone returns null. Integer epochs and REAL Julian days are accepted.
+ * SQL Date/Time/Timestamp bindings retain their text format. java.util.Date binds epoch milliseconds and
+ * Instant binds ISO text with an explicit UTC offset.
+ *
  * A private in-memory database is released when its final JDBC connection closes. Use an explicitly
  * owned [SelektDataSource] to retain an in-memory database between connections.
  *
