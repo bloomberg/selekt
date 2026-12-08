@@ -21,6 +21,7 @@ import com.bloomberg.selekt.ICursor
 import com.bloomberg.selekt.ISQLStatement
 import com.bloomberg.selekt.OperationCancelledException
 import com.bloomberg.selekt.ParameterRow
+import com.bloomberg.selekt.SQL_ERROR
 import com.bloomberg.selekt.SQLDatabase
 import com.bloomberg.selekt.jdbc.connection.JdbcConnection
 import com.bloomberg.selekt.jdbc.exception.SQLExceptionMapper
@@ -336,7 +337,7 @@ open class JdbcStatement internal constructor(
         }
     }
 
-    /** Returns the rows changed by [sql], including multi-row and ignored INSERTs. */
+    /** Returns the rows changed by [sql]; update-script counts include trigger and foreign-key effects. */
     override fun executeUpdate(sql: String): Int {
         checkClosed()
         connection.checkWritable()
@@ -345,7 +346,12 @@ open class JdbcStatement internal constructor(
             val signal = activateCancellationSignal()
             try {
                 withCancellation(signal, primary = true) {
-                    database.compileStatement(sql).use { executeUpdate(sql, it) }
+                    val fragments = sql.sqlScriptFragments()
+                    if (fragments.size > 1) {
+                        executeUpdateScript(fragments)
+                    } else {
+                        database.compileStatement(sql).use { executeUpdate(sql, it) }
+                    }
                 }
             } catch (e: OperationCancelledException) {
                 throw SQLExceptionMapper.mapCancellation(e)
@@ -357,6 +363,53 @@ open class JdbcStatement internal constructor(
         } catch (e: RuntimeException) {
             throw SQLExceptionMapper.mapException(SQLException(e.message, e))
         }
+    }
+
+    private fun executeUpdateScript(fragments: List<String>): Int {
+        val before = totalChanges()
+        val pending = StringBuilder()
+        var parseFailure: SQLException? = null
+        for (fragment in fragments) {
+            pending.append(fragment)
+            val sql = pending.toString()
+            val statement = try {
+                database.compileStatement(sql)
+            } catch (e: SQLException) {
+                if (e.errorCode != SQL_ERROR) {
+                    throw e
+                }
+                // A trigger body contains internal semicolons. Only SQLite decides when it is complete.
+                parseFailure = e
+                continue
+            }
+            statement.use {
+                executeScriptUpdate(sql, it)
+            }
+            pending.setLength(0)
+        }
+        if (pending.isNotEmpty()) {
+            throw checkNotNull(parseFailure)
+        }
+        val total = Math.toIntExact(totalChanges() - before)
+        statementState.updateCount = total
+        return total
+    }
+
+    // The SQL function returns a 64-bit counter on the primary retained by executeUpdate.
+    private fun totalChanges(): Long = database.compileStatement("SELECT total_changes()").use {
+        it.simpleQueryForLong()
+    }
+
+    private fun executeScriptUpdate(sql: String, statement: ISQLStatement) {
+        if (statement.isReadOnly) {
+            throw SQLException("Read-only statements are not supported in an update script")
+        }
+        database.prepare(sql).use {
+            if (it.columnCount > 0) {
+                throw SQLException("Statements returning rows are not supported in an update script", "HY000")
+            }
+        }
+        executeUpdate(sql, statement)
     }
 
     override fun execute(sql: String): Boolean {

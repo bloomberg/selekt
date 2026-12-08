@@ -19,6 +19,7 @@ package com.bloomberg.selekt.jdbc.statement
 import com.bloomberg.selekt.CancellationSignal
 import com.bloomberg.selekt.ICursor
 import com.bloomberg.selekt.ISQLStatement
+import com.bloomberg.selekt.ISQLRawStatement
 import com.bloomberg.selekt.OperationCancelledException
 import com.bloomberg.selekt.SQLDatabase
 import com.bloomberg.selekt.SQLInsertResult
@@ -29,6 +30,8 @@ import com.bloomberg.selekt.jdbc.util.ConnectionURL
 import java.sql.ResultSet
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doThrow
@@ -148,6 +151,39 @@ internal class JdbcStatementTest {
         assertEquals(1, statement.executeUpdate(sql))
 
         verify(mockDatabase, never()).compileStatement("SELECT changes()", null)
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = [2_147_483_646L, 2_147_483_652L])
+    fun scriptCountUsesA64BitCounterBeforeTakingTheDifference(before: Long) {
+        val sql = "UPDATE users SET name='updated';"
+        val update = mock<ISQLStatement> {
+            whenever(it.executeUpdateDelete()) doReturn 1
+        }
+        val counter = mock<ISQLStatement>()
+        whenever(counter.simpleQueryForLong()).thenReturn(before, before + 4L)
+        whenever(mockDatabase.compileStatement(sql, null)) doReturn update
+        whenever(mockDatabase.prepare(sql)) doReturn mock<ISQLRawStatement>()
+        whenever(mockDatabase.compileStatement("SELECT total_changes()", null)) doReturn counter
+
+        assertEquals(4, statement.executeUpdate(sql + sql))
+        assertEquals(4, statement.updateCount)
+    }
+
+    @Test
+    fun scriptCountThrowsInsteadOfNarrowingAnOversizedDifference() {
+        val sql = "UPDATE users SET name='updated';"
+        val update = mock<ISQLStatement> {
+            whenever(it.executeUpdateDelete()) doReturn 1
+        }
+        val counter = mock<ISQLStatement>()
+        val before = Int.MAX_VALUE.toLong() + 5L
+        whenever(counter.simpleQueryForLong()).thenReturn(before, before + Int.MAX_VALUE.toLong() + 1L)
+        whenever(mockDatabase.compileStatement(sql, null)) doReturn update
+        whenever(mockDatabase.prepare(sql)) doReturn mock<ISQLRawStatement>()
+        whenever(mockDatabase.compileStatement("SELECT total_changes()", null)) doReturn counter
+
+        assertFailsWith<SQLException> { statement.executeUpdate(sql + sql) }
     }
 
     @Test
