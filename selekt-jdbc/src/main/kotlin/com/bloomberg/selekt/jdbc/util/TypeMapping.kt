@@ -18,6 +18,7 @@ package com.bloomberg.selekt.jdbc.util
 
 import com.bloomberg.selekt.ColumnType
 import java.math.BigDecimal
+import java.math.BigInteger
 import java.sql.Date
 import java.sql.Time
 import java.sql.Timestamp
@@ -36,6 +37,9 @@ import org.slf4j.LoggerFactory
 @Suppress("TooGenericExceptionCaught")
 internal object TypeMapping {
     private val digitsOnly = Regex("\\d+")
+    private val integerPrefix = Regex("""^[\t\n\r\x0B\x0C ]*([+-]?[0-9]+)""")
+    private val minimumInteger = BigInteger.valueOf(Long.MIN_VALUE)
+    private val maximumInteger = BigInteger.valueOf(Long.MAX_VALUE)
     private val logger: Logger = LoggerFactory.getLogger(TypeMapping::class.java)
 
     private const val BOOLEAN_PRECISION = 1
@@ -171,7 +175,8 @@ internal object TypeMapping {
 
     private fun convertToInteger(value: Any): Int = when (value) {
         is Number -> value.toInt()
-        is String -> value.toIntOrNull() ?: 0
+        is String -> integerPrefix.find(value)?.groupValues?.get(1)?.toBigInteger()
+            ?.coerceIn(minimumInteger, maximumInteger)?.toInt() ?: 0
         else -> 0
     }
 
