@@ -418,8 +418,10 @@ internal class JdbcDatabaseMetaData(
         null
     )
 
+    private fun baseType(sqliteType: String): String = sqliteType.substringBefore('(').trim().uppercase()
+
     @Suppress("Detekt.StringLiteralDuplication")
-    private fun mapSQLiteTypeToJDBCType(sqliteType: String): Int = when (sqliteType.uppercase()) {
+    private fun mapSQLiteTypeToJDBCType(sqliteType: String): Int = when (baseType(sqliteType)) {
         "INTEGER", "INT", "SMALLINT", "MEDIUMINT", "BIGINT" -> Types.INTEGER
         "REAL", "DOUBLE", "DOUBLE PRECISION", "FLOAT" -> Types.REAL
         "NUMERIC", "DECIMAL" -> Types.NUMERIC
@@ -430,30 +432,34 @@ internal class JdbcDatabaseMetaData(
     }
 
     @Suppress("Detekt.StringLiteralDuplication")
-    private fun mapSQLiteTypeToJDBCTypeName(sqliteType: String): String = when (sqliteType.uppercase()) {
+    private fun mapSQLiteTypeToJDBCTypeName(sqliteType: String): String = when (baseType(sqliteType)) {
         "INTEGER", "INT", "SMALLINT", "MEDIUMINT", "BIGINT" -> "INTEGER"
         "REAL", "DOUBLE", "DOUBLE PRECISION", "FLOAT" -> "REAL"
         "NUMERIC", "DECIMAL" -> "NUMERIC"
         "TEXT", "CLOB" -> "TEXT"
-        "VARCHAR", "CHAR", "CHARACTER" -> sqliteType.uppercase()
+        "VARCHAR", "CHAR", "CHARACTER" -> baseType(sqliteType)
         "BLOB" -> "BLOB"
         "NULL" -> "NULL"
-        else -> sanitiseDeclaredTypeName(sqliteType)
+        else -> sanitiseDeclaredTypeName(sqliteType.substringBefore('(').trim())
     }
 
     @Suppress("Detekt.MagicNumber")
-    private fun getColumnSizeForType(sqliteType: String): Int = when (sqliteType.uppercase()) {
-        "INTEGER", "INT" -> 10
-        "SMALLINT" -> 5
-        "MEDIUMINT" -> 7
-        "BIGINT" -> 19
-        "REAL", "FLOAT" -> 15
-        "DOUBLE", "DOUBLE PRECISION" -> 15
-        "NUMERIC", "DECIMAL" -> 10
-        "TEXT", "CLOB", "VARCHAR" -> Int.MAX_VALUE
-        "CHAR", "CHARACTER" -> 1
-        "BLOB" -> Int.MAX_VALUE
-        else -> 255
+    private fun getColumnSizeForType(sqliteType: String): Int {
+        val declaredSize = sqliteType.substringAfter('(', "").substringBefore(',').substringBefore(')')
+            .trim().toIntOrNull()?.takeIf { it >= 0 }
+        return declaredSize ?: when (baseType(sqliteType)) {
+            "INTEGER", "INT" -> 10
+            "SMALLINT" -> 5
+            "MEDIUMINT" -> 7
+            "BIGINT" -> 19
+            "REAL", "FLOAT" -> 15
+            "DOUBLE", "DOUBLE PRECISION" -> 15
+            "NUMERIC", "DECIMAL" -> 10
+            "TEXT", "CLOB", "VARCHAR" -> Int.MAX_VALUE
+            "CHAR", "CHARACTER" -> 1
+            "BLOB" -> Int.MAX_VALUE
+            else -> 255
+        }
     }
 
     override fun getTables(
@@ -464,9 +470,21 @@ internal class JdbcDatabaseMetaData(
     ): ResultSet {
         val namePattern = tableNamePattern?.let(::jdbcPatternToGlob) ?: "*"
         val whereClause = if (tableNamePattern != null) {
-            "AND name GLOB '${escapeSql(namePattern)}'"
+            "AND lower(name) GLOB lower('${escapeSql(namePattern)}')"
         } else {
             ""
+        }
+        val tableTypes = types?.mapNotNull {
+            when {
+                it.equals("TABLE", ignoreCase = true) -> "'table'"
+                it.equals("VIEW", ignoreCase = true) -> "'view'"
+                else -> null
+            }
+        }
+        val typeClause = when {
+            tableTypes == null -> ""
+            tableTypes.isEmpty() -> "AND 0"
+            else -> "AND type IN (${tableTypes.joinToString()})"
         }
         val sql = """
             SELECT
@@ -485,8 +503,8 @@ internal class JdbcDatabaseMetaData(
                 NULL as SELF_REFERENCING_COL_NAME,
                 NULL as REF_GENERATION
             FROM sqlite_master
-            WHERE type IN ('table', 'view') $whereClause
-            AND name NOT LIKE 'sqlite_%'
+            WHERE type IN ('table', 'view') $whereClause $typeClause
+            AND name NOT GLOB 'sqlite_*'
             ORDER BY TABLE_TYPE, TABLE_NAME
         """.trimIndent()
         return executeMetadataQuery(sql)
@@ -622,14 +640,16 @@ internal class JdbcDatabaseMetaData(
             NULL as INDEX_QUALIFIER,
             il.name as INDEX_NAME,
             3 as TYPE,
-            0 as ORDINAL_POSITION,
-            NULL as COLUMN_NAME,
-            NULL as ASC_OR_DESC,
+            ix.seqno + 1 as ORDINAL_POSITION,
+            ix.name as COLUMN_NAME,
+            CASE WHEN ix.desc = 1 THEN 'D' ELSE 'A' END as ASC_OR_DESC,
             0 as CARDINALITY,
             0 as PAGES,
             NULL as FILTER_CONDITION
         FROM pragma_index_list('${escapeSql(table)}') as il
-        ${if (unique) "WHERE il.\"unique\" = 1" else ""}
+        JOIN pragma_index_xinfo(il.name) as ix
+        WHERE ix."key" = 1 ${if (unique) "AND il.\"unique\" = 1" else ""}
+        ORDER BY NON_UNIQUE, TYPE, INDEX_NAME, ORDINAL_POSITION
     """.trimIndent())
 
     override fun getProcedures(
