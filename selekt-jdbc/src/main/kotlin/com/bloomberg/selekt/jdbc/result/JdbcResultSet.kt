@@ -524,6 +524,7 @@ internal class JdbcResultSet(
 
     override fun getDouble(columnLabel: String): Double = getDouble(findColumn(columnLabel))
 
+    /** Reads INTEGER and TEXT values exactly and REAL values through their stored double precision. */
     override fun getBigDecimal(columnIndex: Int): BigDecimal? {
         checkClosed()
         validateColumnIndex(columnIndex)
@@ -533,8 +534,12 @@ internal class JdbcResultSet(
                 null
             } else {
                 wasNull = false
-                val value = cursor.getDouble(columnIndex - 1)
-                BigDecimal.valueOf(value)
+                val index = columnIndex - 1
+                when (cursor.type(index)) {
+                    ColumnType.INTEGER -> BigDecimal.valueOf(cursor.getLong(index))
+                    ColumnType.FLOAT -> BigDecimal.valueOf(cursor.getDouble(index))
+                    else -> BigDecimal(cursor.getString(index))
+                }
             }
         } catch (e: SQLException) {
             throw SQLExceptionMapper.mapException(e)

@@ -236,7 +236,7 @@ internal object TypeMapping {
         is Long -> value
         is Float -> value.toDouble()
         is Double -> value
-        is BigDecimal -> value.toDouble()
+        is BigDecimal -> value.toPlainString()
         is String -> value
         is Date -> value.toString()
         is Time -> value.toString()
