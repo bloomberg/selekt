@@ -34,12 +34,12 @@ internal class SelektTest {
 
     @Test
     fun libVersion() {
-        assertEquals("3.54.1", Selekt.sqliteLibVersion())
+        assertEquals("3.55.0", Selekt.sqliteLibVersion())
     }
 
     @Test
     fun libVersionNumber() {
-        assertEquals(3_054_001, Selekt.sqliteLibVersionNumber())
+        assertEquals(3_055_000, Selekt.sqliteLibVersionNumber())
     }
 
     @Test
