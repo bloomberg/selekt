@@ -1,6 +1,15 @@
 Change Log
 ==========
 
+## Version 1.7.7
+
+* Apply JDBC journal mode to native connections.
+* Preserve JDBC manual transaction snapshots.
+* Report actual JDBC INSERT update counts.
+* Keep JDBC writes on the primary while readers remain open.
+* Bound JDBC primary connection waits by the busy timeout.
+* SQLCipher 4.22.0.
+
 ## Version 1.7.6
 
 * OpenSSL 3.5.10.
