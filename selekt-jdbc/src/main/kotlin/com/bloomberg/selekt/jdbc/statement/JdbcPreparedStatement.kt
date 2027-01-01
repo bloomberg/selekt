@@ -70,6 +70,7 @@ internal class PreparedStatementCacheEntry(
     val returnsRows: Boolean = readOnly
 ) : JdbcStatementState(resultSetType, resultSetConcurrency, resultSetHoldability) {
     val isWalCheckpoint = sql.isWalCheckpoint()
+    val isTransactionControl = sql.isTransactionControl()
     val parameterRow = ParameterRow(parameterCount)
     val batchRows = ChunkedParameterRows(parameterCount, INITIAL_BATCH_CHUNK_SIZE)
     var totalBatchCount = 0
@@ -221,6 +222,7 @@ internal class JdbcPreparedStatement private constructor(
     private val parameterCount: Int get() = cacheEntry.parameterCount
     private val readOnly: Boolean get() = cacheEntry.readOnly
     private val isWalCheckpoint: Boolean get() = cacheEntry.isWalCheckpoint
+    private val isTransactionControl: Boolean get() = cacheEntry.isTransactionControl
     private val parameterRow: ParameterRow get() = cacheEntry.parameterRow
     private val batchRows: ChunkedParameterRows get() = cacheEntry.batchRows
     private var totalBatchCount: Int
@@ -337,7 +339,8 @@ internal class JdbcPreparedStatement private constructor(
     }
 
     private fun executeWithSignal(signal: CancellationSignal): Boolean {
-        if (cacheEntry.returnsRows || readOnly || isWalCheckpoint) {
+        val returnsRows = cacheEntry.returnsRows || readOnly || isWalCheckpoint
+        if (!isTransactionControl && returnsRows) {
             executeRead(signal)
             return true
         }
@@ -347,6 +350,9 @@ internal class JdbcPreparedStatement private constructor(
     }
 
     private fun executeRead(signal: CancellationSignal): ResultSet {
+        if (isTransactionControl) {
+            throw SQLException("Transaction control does not return a ResultSet")
+        }
         if (!readOnly) {
             connection.checkWritable()
             if (!isWalCheckpoint && resultSetType != ResultSet.TYPE_FORWARD_ONLY) {
@@ -371,7 +377,9 @@ internal class JdbcPreparedStatement private constructor(
     private fun executeWrite(signal: CancellationSignal): Int {
         return try {
             withCancellation(signal, primary = true) {
-                connection.ensureTransaction(isWalCheckpoint)
+                if (!isTransactionControl) {
+                    connection.ensureTransaction(isWalCheckpoint)
+                }
                 executeBoundUpdate().also { cacheEntry.updateCount = it }
             }
         } catch (e: OperationCancelledException) {
@@ -379,7 +387,12 @@ internal class JdbcPreparedStatement private constructor(
         }
     }
 
-    private fun executeBoundUpdate(): Int = if (isInsertSql(sql)) {
+    private fun executeBoundUpdate(): Int = if (isTransactionControl) {
+        database.checkTransactionBegin(sql)
+        database.exec(sql)
+        lastGeneratedKey = -1L
+        0
+    } else if (isInsertSql(sql)) {
         database.executeInsertWithResult(sql, parameterRow).let {
             lastGeneratedKey = it.lastInsertedRowId
             it.changedRowCount
@@ -431,6 +444,9 @@ internal class JdbcPreparedStatement private constructor(
         val signal = activateCancellationSignal()
         try {
             withCancellation(signal, primary = true) {
+                if (isTransactionControl) {
+                    throw SQLException("Transaction control is not allowed in batch execution")
+                }
                 if (isWalCheckpoint) {
                     throw SQLException("Checkpoints are not allowed in batch execution")
                 }
