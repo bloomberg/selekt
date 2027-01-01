@@ -86,6 +86,8 @@ dependencies {
     testImplementation(libs.exposed.core)
     testImplementation(libs.exposed.jdbc)
     testImplementation(libs.jazzer.junit)
+    testImplementation(libs.jmh.core)
+    testAnnotationProcessor(libs.jmh.generator.annprocess)
     testImplementation(libs.xerial.sqlite.jdbc)
 }
 
@@ -369,6 +371,8 @@ tasks.named("jvmFuzz") {
 }
 
 jmh {
+    // Allocation guards generate separate JMH metadata in the test source set.
+    includeTests.set(false)
     resultFormat.set("JSON")
     if (hasProperty("jmh.includes")) {
         includes.add(property("jmh.includes").toString())
@@ -391,6 +395,12 @@ jmh {
             benchmarkParameters.put(key, objects.listProperty(String::class.java).also { it.set(value.split(",")) })
         }
     }
+}
+
+// The JMH plugin can add test outputs to the archive before includeTests is configured.
+tasks.named<Jar>("jmhJar") {
+    val excludedTestRoots = sourceSets.test.get().output.files.map { it.absolutePath + File.separator }
+    exclude { entry -> excludedTestRoots.any { entry.file.absolutePath.startsWith(it) } }
 }
 
 tasks.register<Task>("buildHostSQLite") {
@@ -425,6 +435,12 @@ tasks.register<Test>("testJava25") {
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     dependsOn("testClasses")
     shouldRunAfter("test")
+}
+
+tasks.withType<Test>().matching { it.name == "test" || it.name == "testJava25" }.configureEach {
+    doFirst {
+        systemProperty("selekt.jdbc.allocation.classpath", classpath.asPath)
+    }
 }
 
 tasks.named("check") {
