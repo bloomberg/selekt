@@ -30,6 +30,16 @@ import java.time.format.DateTimeParseException
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 
+private const val BIGINT_PRECISION = 19
+
+internal fun decimalText(value: BigDecimal): String =
+    // SQLite parses exponent notation through Double. Keep bounded integers on its exact integer path.
+    if (value.scale() < 0 && value.precision().toLong() - value.scale() <= BIGINT_PRECISION) {
+        value.toPlainString()
+    } else {
+        value.toString()
+    }
+
 /**
  * @since 0.28.0
  */
@@ -42,7 +52,6 @@ internal object TypeMapping {
     private const val TINYINT_PRECISION = 3
     private const val SMALLINT_PRECISION = 5
     private const val INTEGER_PRECISION = 10
-    private const val BIGINT_PRECISION = 19
     private const val FLOAT_PRECISION = 7
     private const val DOUBLE_PRECISION = 15
     private const val DATE_PRECISION = 10
@@ -275,7 +284,7 @@ internal object TypeMapping {
         is Long -> value
         is Float -> value.toDouble()
         is Double -> value
-        is BigDecimal -> value.toDouble()
+        is BigDecimal -> decimalText(value)
         is String -> value
         is Date -> value.toString()
         is Time -> value.toString()

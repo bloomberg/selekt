@@ -306,7 +306,11 @@ internal class TypeMappingTest {
 
     @Test
     fun convertToSQLiteFromBigDecimal() {
-        assertEquals(123.45, TypeMapping.convertToSQLite(BigDecimal("123.45")))
+        assertEquals("123456789012345670", TypeMapping.convertToSQLite(BigDecimal("12345678901234567E+1")))
+        for (text in listOf("123.45", "1.10", "1E+2010000000", "1E-2010000000")) {
+            val value = BigDecimal(text)
+            assertEquals(value.toString(), TypeMapping.convertToSQLite(value))
+        }
     }
 
     @Test
