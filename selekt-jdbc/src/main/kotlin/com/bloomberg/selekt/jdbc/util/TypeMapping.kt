@@ -171,8 +171,47 @@ internal object TypeMapping {
 
     private fun convertToInteger(value: Any): Int = when (value) {
         is Number -> value.toInt()
-        is String -> value.toIntOrNull() ?: 0
+        is String -> convertTextToInteger(value)
         else -> 0
+    }
+
+    /** SQLite clamps the signed decimal prefix to Long before narrowing to Int. */
+    fun convertTextToInteger(value: String): Int {
+        var index = integerPrefixStart(value)
+        val sign = if (index < value.length) { value[index] } else { '\u0000' }
+        val negative = sign == '-'
+        if (sign == '+' || negative) {
+            ++index
+        }
+        val limit = if (negative) { Long.MIN_VALUE } else { -Long.MAX_VALUE }
+        val result = negativeIntegerPrefix(value, index, limit)
+        return (if (negative) { result } else { -result }).toInt()
+    }
+
+    // Accumulate negatively so Long.MIN_VALUE remains representable.
+    @Suppress("MagicNumber")
+    private fun negativeIntegerPrefix(value: String, start: Int, limit: Long): Long {
+        var index = start
+        val multiplyLimit = limit / 10
+        var result = 0L
+        while (index < value.length && value[index] in '0'..'9') {
+            val digit = value[index] - '0'
+            if (result < multiplyLimit || result * 10 < limit + digit) {
+                result = limit
+                break
+            }
+            result = result * 10 - digit
+            ++index
+        }
+        return result
+    }
+
+    private fun integerPrefixStart(value: String): Int {
+        var index = 0
+        while (index < value.length && (value[index] == ' ' || value[index] in '\t'..'\r')) {
+            ++index
+        }
+        return index
     }
 
     private fun convertToBigInt(value: Any): Long = when (value) {

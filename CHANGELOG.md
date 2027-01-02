@@ -12,6 +12,7 @@ Change Log
 * Support boxed numeric, BigDecimal and temporal targets in JDBC getObject.
 * Route JDBC SQL transaction commands through the managed session.
 * Serialize JDBC operations sharing a connection.
+* Match SQLite integer-prefix conversion when reading JDBC text as int.
 
 ## Version 1.7.6
 

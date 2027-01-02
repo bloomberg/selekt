@@ -72,6 +72,8 @@ internal const val DEFAULT_JDBC_POOL_SIZE = 4
  * This does not establish concurrency safety across independent connections or direct core API access:
  * SQLite builds with THREADSAFE=0 require application-wide coordination of SQLite calls.
  *
+ * getInt on text follows SQLite integer-prefix conversion, including whitespace, signs and overflow clamping.
+ *
  * A private in-memory database is released when its final JDBC connection closes. Use an explicitly
  * owned [SelektDataSource] to retain an in-memory database between connections.
  *
