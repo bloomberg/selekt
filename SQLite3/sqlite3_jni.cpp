@@ -44,6 +44,7 @@ extern "C" int sqlite3_vec1_extra_init(const char* z);
 namespace {
     constexpr jsize DIRECT_ASCII_BIND_MAX_LENGTH = 256;
     constexpr jsize BLOB_BIND_STACK_CAPACITY = 2048;
+    constexpr jsize TEXT_BIND_STACK_CAPACITY = 512;
     // Apple Silicon JMH results show that direct widening wins through 64 bytes,
     // while HotSpot's UTF-8 decoder is faster above it. Keep x86-64 equally
     // bounded until its platform-specific crossover is measured. See benchmarks_jdbc.md.
@@ -801,6 +802,22 @@ Java_com_bloomberg_selekt_ExternalSQLite_bindTextUtf8(
     auto const length = env->GetArrayLength(jvalue);
     if (length > sqlite3_limit(sqlite3_db_handle(statement), SQLITE_LIMIT_LENGTH, -1)) {
         return SQLITE_TOOBIG;
+    }
+    if (length <= TEXT_BIND_STACK_CAPACITY) {
+        std::array<jbyte, TEXT_BIND_STACK_CAPACITY + 1> value;
+        env->GetByteArrayRegion(jvalue, 0, length, value.data());
+        if (env->ExceptionCheck()) {
+            return SQLITE_ERROR;
+        }
+        value[static_cast<std::size_t>(length)] = 0;
+        return sqlite3_bind_text64(
+            statement,
+            index,
+            reinterpret_cast<const char*>(value.data()),
+            static_cast<sqlite3_uint64>(length),
+            SQLITE_TRANSIENT,
+            SQLITE_UTF8
+        );
     }
     auto const allocationSize = static_cast<sqlite3_uint64>(length) + 1U;
     auto* value = sqlite3_malloc64(allocationSize);

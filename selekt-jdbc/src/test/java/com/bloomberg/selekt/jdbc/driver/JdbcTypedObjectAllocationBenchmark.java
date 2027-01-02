@@ -57,7 +57,9 @@ public class JdbcTypedObjectAllocationBenchmark {
         connection = new SelektDriver().connect("jdbc:sqlite::memory:", new Properties());
         statement = connection.createStatement(cursorType, ResultSet.CONCUR_READ_ONLY);
         rows = statement.executeQuery("SELECT 1024, 1024.75");
-        if (!rows.next()) throw new SQLException("Missing allocation test row");
+        if (!rows.next()) {
+            throw new SQLException("Missing allocation test row");
+        }
     }
 
     @TearDown
@@ -73,12 +75,18 @@ public class JdbcTypedObjectAllocationBenchmark {
     }
 
     @Benchmark
+    public Object integerToPrimitiveLong() throws SQLException {
+        return rows.getObject(1, long.class);
+    }
+
+    @Benchmark
     public Object realToPrimitiveInt() throws SQLException {
         return rows.getObject(2, int.class);
     }
 
     public static void main(String[] args) throws Exception {
-        final String method = "1024".equals(args[0]) ? "integerToPrimitiveInt" : "realToPrimitiveInt";
+        final String method = args.length > 3 && "LONG".equals(args[3]) ? "integerToPrimitiveLong"
+            : "1024".equals(args[0]) ? "integerToPrimitiveInt" : "realToPrimitiveInt";
         final OptionsBuilder options = new OptionsBuilder();
         options.include(Pattern.quote(JdbcTypedObjectAllocationBenchmark.class.getName() + "." + method))
             .param("cursorType", args[1])
@@ -89,13 +97,15 @@ public class JdbcTypedObjectAllocationBenchmark {
             .verbosity(VerboseMode.SILENT)
             .jvmArgs("-Xms64m", "-Xmx64m", "-XX:-DoEscapeAnalysis")
             .shouldFailOnError(true);
-        if (Runtime.version().feature() >= 25) options.jvmArgsAppend("--enable-native-access=ALL-UNNAMED");
+        if (Runtime.version().feature() >= 25) {
+            options.jvmArgsAppend("--enable-native-access=ALL-UNNAMED");
+        }
         final RunResult result = new Runner(options.build()).runSingle();
         final double allocated = result.getSecondaryResults().get("gc.alloc.rate.norm").getScore();
         final long expected = Long.parseLong(args[2]);
         // The profiler samples all JVM threads; permit amortized sampling noise, well below one numeric box.
         if (!Double.isFinite(allocated) || allocated > expected + 1.0) {
-            throw new AssertionError("Typed int allocation: " + allocated + " bytes/read; expected at most "
+            throw new AssertionError(method + " allocation: " + allocated + " bytes/read; expected at most "
                 + expected + " for " + args[0] + " with cursor type " + args[1]);
         }
         System.out.println(args[0] + ": " + allocated + " bytes/read");

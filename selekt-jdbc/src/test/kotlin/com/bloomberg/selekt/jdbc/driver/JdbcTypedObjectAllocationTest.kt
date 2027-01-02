@@ -27,11 +27,27 @@ import kotlin.test.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
+import org.junit.jupiter.params.provider.ValueSource
 
 internal class JdbcTypedObjectAllocationTest {
     @ParameterizedTest
-    @CsvSource("1024, 1003, 40", "1024.75, 1003, 16", "1024, 1005, 40", "1024.75, 1005, 16")
+    @CsvSource("1024, 1003, 16", "1024.75, 1003, 16", "1024, 1005, 16", "1024.75, 1005, 16")
     fun typedIntegralReadDoesNotAllocateIntermediateBoxes(sqlValue: String, cursorType: Int, bytesPerRead: Long) {
+        assertTypedReadAllocation(sqlValue, cursorType, bytesPerRead)
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = [1003, 1005])
+    fun typedLongReadDoesNotAllocateAnIntermediateBox(cursorType: Int) {
+        assertTypedReadAllocation("1024", cursorType, 24, "LONG")
+    }
+
+    private fun assertTypedReadAllocation(
+        sqlValue: String,
+        cursorType: Int,
+        bytesPerRead: Long,
+        target: String = "INT"
+    ) {
         val bean = ManagementFactory.getThreadMXBean()
         assumeTrue(bean is ThreadMXBean && bean.isThreadAllocatedMemorySupported, "Requires allocation counters")
 
@@ -41,10 +57,13 @@ internal class JdbcTypedObjectAllocationTest {
             Path.of(System.getProperty("java.home"), "bin", "java").toString(),
             "-Xms64m", "-Xmx64m", "-Djava.io.tmpdir=$directory"
         )
-        if (Runtime.version().feature() >= 25) command.add("--enable-native-access=ALL-UNNAMED")
+        if (Runtime.version().feature() >= 25) {
+            command.add("--enable-native-access=ALL-UNNAMED")
+        }
         command.addAll(listOf(
             "-cp", assertNotNull(System.getProperty("selekt.jdbc.allocation.classpath")),
-            JdbcTypedObjectAllocationBenchmark::class.java.name, sqlValue, cursorType.toString(), bytesPerRead.toString()
+            JdbcTypedObjectAllocationBenchmark::class.java.name, sqlValue, cursorType.toString(),
+            bytesPerRead.toString(), target
         ))
         val process = ProcessBuilder(command).redirectErrorStream(true).redirectOutput(output.toFile()).start()
         try {
