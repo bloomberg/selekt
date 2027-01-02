@@ -37,9 +37,11 @@ import java.sql.SQLXML
 import java.sql.Statement
 import java.sql.Time
 import java.sql.Timestamp
+import java.sql.Types
 import java.util.Calendar
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+import javax.sql.rowset.RowSetMetaDataImpl
 
 /**
  * @since 0.29.1
@@ -194,7 +196,18 @@ internal class GeneratedKeysResultSet(
 
     override fun getCursorName(): String = throw SQLFeatureNotSupportedException()
 
-    override fun getMetaData(): ResultSetMetaData = throw SQLFeatureNotSupportedException()
+    override fun getMetaData(): ResultSetMetaData = operationLock.withLock {
+        checkClosed()
+        return@withLock RowSetMetaDataImpl().apply {
+            columnCount = 1
+            setColumnName(1, "GENERATED_KEY")
+            setColumnLabel(1, "GENERATED_KEY")
+            setColumnType(1, Types.BIGINT)
+            setColumnTypeName(1, "BIGINT")
+            setNullable(1, ResultSetMetaData.columnNoNulls)
+            setSigned(1, true)
+        }
+    }
 
     override fun getObject(columnIndex: Int): Any = generatedKey
 

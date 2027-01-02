@@ -286,9 +286,10 @@ internal class GeneratedKeysResultSetTest {
     }
 
     @Test
-    fun getMetaDataThrowsUnsupported() {
+    fun getMetaDataDescribesGeneratedKey() {
         GeneratedKeysResultSet(42L, statement).run {
-            assertFailsWith<SQLFeatureNotSupportedException> { metaData }
+            assertEquals(1, metaData.columnCount)
+            assertEquals("GENERATED_KEY", metaData.getColumnLabel(1))
         }
     }
 
