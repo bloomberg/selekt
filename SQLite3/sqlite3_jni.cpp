@@ -43,6 +43,7 @@ extern "C" int sqlite3_vec1_extra_init(const char* z);
 
 namespace {
     constexpr jsize DIRECT_ASCII_BIND_MAX_LENGTH = 256;
+    constexpr jsize BLOB_BIND_STACK_CAPACITY = 2048;
     // Apple Silicon JMH results show that direct widening wins through 64 bytes,
     // while HotSpot's UTF-8 decoder is faster above it. Keep x86-64 equally
     // bounded until its platform-specific crossover is measured. See benchmarks_jdbc.md.
@@ -628,17 +629,33 @@ Java_com_bloomberg_selekt_ExternalSQLite_bindBlob(
     jint length
 ) {
     auto statement = reinterpret_cast<sqlite3_stmt*>(jstatement);
-    try {
-        AutoJByteArray value(env, jvalue, length);
-        if (value.length() == 0) {
-            return sqlite3_bind_zeroblob(statement, index, 0);
-        }
-        return sqlite3_bind_blob(statement, index, value.data(), value.length(), SQLITE_TRANSIENT);
-    } catch (const JniOutOfMemoryError&) {
-        return SQLITE_NOMEM;
-    } catch (const JniArrayLengthError&) {
+    if (length < 0 || length > env->GetArrayLength(jvalue)) {
+        throwIndexOutOfBoundsException(env, "Byte-array length is out of bounds.");
         return SQLITE_ERROR;
     }
+    if (length == 0) {
+        return sqlite3_bind_zeroblob(statement, index, 0);
+    }
+    if (length <= BLOB_BIND_STACK_CAPACITY) {
+        std::array<jbyte, BLOB_BIND_STACK_CAPACITY> value;
+        env->GetByteArrayRegion(jvalue, 0, length, value.data());
+        if (env->ExceptionCheck()) {
+            return SQLITE_ERROR;
+        }
+        // TRANSIENT lets SQLite reuse the statement's buffer without retaining stack memory.
+        return sqlite3_bind_blob(statement, index, value.data(), length, SQLITE_TRANSIENT);
+    }
+    auto* value = sqlite3_malloc64(static_cast<sqlite3_uint64>(length));
+    if (value == nullptr) {
+        return SQLITE_NOMEM;
+    }
+    env->GetByteArrayRegion(jvalue, 0, length, static_cast<jbyte*>(value));
+    if (env->ExceptionCheck()) {
+        sqlite3_free(value);
+        return SQLITE_ERROR;
+    }
+    // SQLite owns the copied prefix, including freeing it when binding fails.
+    return sqlite3_bind_blob(statement, index, value, length, sqlite3_free);
 }
 
 extern "C" JNIEXPORT jint JNICALL

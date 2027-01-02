@@ -14,6 +14,7 @@ Change Log
 * Serialize JDBC operations sharing a connection.
 * Match SQLite integer-prefix conversion when reading JDBC text as int.
 * Preserve JDBC BigDecimal precision and scale without expanding large exponents.
+* Reduce JNI BLOB binding allocation and copying.
 
 ## Version 1.7.6
 
