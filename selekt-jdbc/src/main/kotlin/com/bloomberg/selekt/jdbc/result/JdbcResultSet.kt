@@ -279,6 +279,7 @@ internal class JdbcResultSet(
     private val operationLock: ReentrantLock = (statement as? JdbcStatement)?.operationLock ?: ReentrantLock()
 ) : ResultSet {
     private var wasNull = false
+    private var hasCurrentRow = false
     private var metadata: JdbcResultSetMetaData? = null
     private var fetchSize = 0
 
@@ -286,6 +287,8 @@ internal class JdbcResultSet(
         checkClosed()
         return@withLock try {
             cursor.moveToNext().also {
+                hasCurrentRow = it
+                metadata?.currentRowAvailable = it
                 if (!it) {
                     onExhausted()
                 }
@@ -308,6 +311,8 @@ internal class JdbcResultSet(
     }
 
     override fun close(): Unit = operationLock.withLock {
+        hasCurrentRow = false
+        metadata?.currentRowAvailable = false
         if (cursor.isClosed()) {
             return@withLock
         }
@@ -316,6 +321,8 @@ internal class JdbcResultSet(
     }
 
     private fun onExhausted() {
+        hasCurrentRow = false
+        metadata?.currentRowAvailable = false
         (statement as? JdbcStatement)?.onResultSetClosed(this, exhausted = true)
     }
 
@@ -720,7 +727,8 @@ internal class JdbcResultSet(
     }
 
     override fun getMetaData(): ResultSetMetaData = operationLock.withLock {
-        metadata ?: JdbcResultSetMetaData(cursor, operationLock).also { metadata = it }
+        metadata ?: JdbcResultSetMetaData(cursor, operationLock, statement?.connection, hasCurrentRow)
+            .also { metadata = it }
     }
 
     override fun getObject(columnIndex: Int): Any? = operationLock.withLock {
