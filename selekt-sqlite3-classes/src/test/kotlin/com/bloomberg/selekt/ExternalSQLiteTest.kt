@@ -1047,6 +1047,38 @@ internal class ExternalSQLiteTest {
     }
 
     @Test
+    fun `bindBlob owns the declared prefix independently of the source array`() {
+        for (length in listOf(1, 16, BLOB_SLAB_THRESHOLD, BLOB_SLAB_THRESHOLD + 1, 65_536)) {
+            val blob = ByteArray(length + 17, Int::toByte)
+            val expected = blob.copyOf(length)
+            withStatement("SELECT ?") { statement ->
+                assertEquals(SQL_OK, sqlite.bindBlob(statement, 1, blob, length))
+                blob.fill(0)
+                assertEquals(SQL_ROW, sqlite.step(statement))
+                assertContentEquals(expected, sqlite.columnBlob(statement, 0))
+            }
+        }
+    }
+
+    @Test
+    fun `failed blob binding leaves valid bindings intact`() {
+        for (length in listOf(BLOB_SLAB_THRESHOLD, BLOB_SLAB_THRESHOLD + 1, 65_536)) {
+            val blob = ByteArray(length, Int::toByte)
+            val replacement = ByteArray(length)
+            withStatement("SELECT ?") { statement ->
+                repeat(100) {
+                    assertEquals(SQL_OK, sqlite.reset(statement))
+                    assertEquals(SQL_OK, sqlite.bindBlob(statement, 1, blob, blob.size))
+                    assertEquals(SQL_RANGE, sqlite.bindBlob(statement, 2, blob, blob.size))
+                    assertEquals(SQL_ROW, sqlite.step(statement))
+                    assertEquals(SQL_MISUSE, sqlite.bindBlob(statement, 1, replacement, replacement.size))
+                    assertContentEquals(blob, sqlite.columnBlob(statement, 0))
+                }
+            }
+        }
+    }
+
+    @Test
     fun `can bind and retrieve text with unicode`() {
         val dbHolder = LongArray(1)
         sqlite.openV2(File(tempDir, "test.db").absolutePath, SQL_OPEN_READWRITE_OR_CREATE, dbHolder)

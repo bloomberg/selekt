@@ -53,6 +53,9 @@ public class ExternalSQLiteBlobBindBenchmark {
     @Param({"16", "64", "2048", "4096", "8192", "16384", "32768", "65536", "131072", "262144"})
     int blobSize;
 
+    @Param({"0"})
+    int excessCapacity;
+
     private File databaseFile;
     private long database;
     private long statement;
@@ -68,11 +71,11 @@ public class ExternalSQLiteBlobBindBenchmark {
         final long[] statementHolder = new long[1];
         SQLITE.prepareV2(database, sql, sql.length(), statementHolder);
         statement = statementHolder[0];
-        final byte[] blob = new byte[blobSize];
+        final byte[] blob = new byte[blobSize + excessCapacity];
         bindBatch = () -> {
             int result = 0;
             for (int i = 0; i < BINDS_PER_INVOCATION; i++) {
-                result |= SQLITE.bindBlob(statement, 1, blob, blob.length);
+                result |= SQLITE.bindBlob(statement, 1, blob, blobSize);
             }
             return result;
         };
