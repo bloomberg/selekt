@@ -124,7 +124,7 @@ internal class JdbcCheckpointTest {
     }
 
     @Test
-    fun trailingStatementsAreNotExecuted() = withManualConnection { connection ->
+    fun scriptTailsRespectTheExecutionMethod() = withManualConnection { connection ->
         connection.createStatement().use { statement ->
             assertTrue(statement.execute("$CHECKPOINT; PRAGMA user_version=23"))
             assertCheckpointResult(assertNotNull(statement.resultSet))
@@ -140,7 +140,7 @@ internal class JdbcCheckpointTest {
             assertCheckpointResult(assertNotNull(statement.resultSet))
         }
         connection.createStatement().use { statement ->
-            statement.executeUpdate("PRAGMA user_version=23; $CHECKPOINT")
+            assertFailsWith<SQLException> { statement.executeUpdate("PRAGMA user_version=23; $CHECKPOINT") }
             assertTrue((connection as JdbcConnection).withSession { inTransaction })
             connection.rollback()
             statement.executeQuery("PRAGMA user_version").use {
