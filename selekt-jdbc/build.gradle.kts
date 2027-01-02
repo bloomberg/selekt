@@ -469,7 +469,7 @@ listOf(
         doFirst {
             resultFile.get().asFile.parentFile.mkdirs()
         }
-        args("-rf", "JSON", "-rff", resultFile.get().asFile.absolutePath)
+        args("-foe", "true", "-rf", "JSON", "-rff", resultFile.get().asFile.absolutePath)
         if (runtimeVersion >= 25) {
             jvmArgs("--enable-native-access=ALL-UNNAMED", "-XX:+UseCompactObjectHeaders")
         }

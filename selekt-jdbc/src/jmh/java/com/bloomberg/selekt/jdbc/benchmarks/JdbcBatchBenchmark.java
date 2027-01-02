@@ -39,6 +39,7 @@ import java.nio.file.Files;
 import java.sql.Connection;
 import java.sql.Driver;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Properties;
@@ -51,6 +52,7 @@ import java.util.concurrent.TimeUnit;
 @Fork(value = 1)
 @State(Scope.Thread)
 public class JdbcBatchBenchmark {
+    private static final int PAGE_SIZE = 16384;
     private static final String CREATE_TABLE_SQL =
         "CREATE TABLE IF NOT EXISTS batch_test (id INTEGER PRIMARY KEY, name TEXT, value REAL, data BLOB)";
     private static final String INSERT_SQL =
@@ -111,26 +113,50 @@ public class JdbcBatchBenchmark {
     }
 
     private void setupSelekt() throws SQLException, IOException {
-        selektDatabaseFile = Files.createTempFile("selekt-batch-bench", ".db").toFile();
-        selektDatabaseFile.deleteOnExit();
+        selektDatabaseFile = createDatabase("selekt-batch-bench");
         final String url = "jdbc:sqlite:" + selektDatabaseFile.getAbsolutePath();
         selektConnection = SELEKT_DRIVER.connect(url, new Properties());
         try (Statement statement = selektConnection.createStatement()) {
-            statement.execute("PRAGMA page_size=16384");
             statement.execute("PRAGMA journal_mode=WAL");
-            statement.execute(CREATE_TABLE_SQL);
         }
+        verifyDatabaseConfiguration(selektConnection);
     }
 
     private void setupXerial() throws SQLException, IOException {
-        xerialDatabaseFile = Files.createTempFile("xerial-batch-bench", ".db").toFile();
-        xerialDatabaseFile.deleteOnExit();
+        xerialDatabaseFile = createDatabase("xerial-batch-bench");
         final String url = "jdbc:sqlite:" + xerialDatabaseFile.getAbsolutePath();
         xerialConnection = XERIAL_DRIVER.connect(url, new Properties());
         try (Statement statement = xerialConnection.createStatement()) {
-            statement.execute("PRAGMA page_size=16384");
             statement.execute("PRAGMA journal_mode=WAL");
+        }
+        verifyDatabaseConfiguration(xerialConnection);
+    }
+
+    private static File createDatabase(final String prefix) throws SQLException, IOException {
+        final File databaseFile = Files.createTempFile(prefix, ".db").toFile();
+        databaseFile.deleteOnExit();
+        // Persist the page size before either measured driver enables WAL, which prevents page-size changes.
+        try (Connection connection = XERIAL_DRIVER.connect(
+                "jdbc:sqlite:" + databaseFile.getAbsolutePath(), new Properties());
+             Statement statement = connection.createStatement()) {
+            statement.execute("PRAGMA page_size=" + PAGE_SIZE);
             statement.execute(CREATE_TABLE_SQL);
+        }
+        return databaseFile;
+    }
+
+    private static void verifyDatabaseConfiguration(final Connection connection) throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet result = statement.executeQuery("PRAGMA page_size")) {
+            if (!result.next() || result.getInt(1) != PAGE_SIZE) {
+                throw new SQLException("Batch benchmark requires " + PAGE_SIZE + "-byte pages");
+            }
+        }
+        try (Statement statement = connection.createStatement();
+             ResultSet result = statement.executeQuery("PRAGMA journal_mode")) {
+            if (!result.next() || !"wal".equalsIgnoreCase(result.getString(1))) {
+                throw new SQLException("Batch benchmark requires WAL journal mode");
+            }
         }
     }
 
