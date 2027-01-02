@@ -147,6 +147,12 @@ publishing {
     }
 }
 
+tasks.named<Test>("test") {
+    doFirst {
+        systemProperty("selekt.java.allocation.classpath", classpath.asPath)
+    }
+}
+
 tasks.register<Test>("integrationTest") {
     description = "Runs integration tests."
     group = "verification"

@@ -27,7 +27,7 @@ private const val HASH_MULTIPLIER = 31
  * A fixed-capacity, insertion-ordered hash table specialized for prepared-statement cache entries.
  *
  * The table uses preallocated primitive arrays and the cache entry itself as its key. Consequently, both [take] and
- * [put] are allocation-free. This class is not thread-safe; [JdbcConnection] serializes access with its pool lock.
+ * [put] are allocation-free. This class is not thread-safe; [JdbcConnection] serializes access with its operation lock.
  */
 @NotThreadSafe
 internal class PreparedStatementPool(private val capacity: Int) {

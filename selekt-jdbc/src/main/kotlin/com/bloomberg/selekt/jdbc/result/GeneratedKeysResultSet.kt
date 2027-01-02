@@ -38,6 +38,8 @@ import java.sql.Statement
 import java.sql.Time
 import java.sql.Timestamp
 import java.util.Calendar
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * @since 0.29.1
@@ -47,6 +49,8 @@ internal class GeneratedKeysResultSet(
     private val generatedKey: Long,
     private val statement: Statement
 ) : ResultSet {
+    private val operationLock = (statement as? JdbcStatement)?.operationLock ?: ReentrantLock()
+
     private var position = 0
     private var closed = false
 
@@ -58,9 +62,9 @@ internal class GeneratedKeysResultSet(
 
     private val hasRow = generatedKey >= 0L
 
-    override fun next(): Boolean {
+    override fun next(): Boolean = operationLock.withLock {
         checkClosed()
-        return if (hasRow && position == 0) {
+        return@withLock if (hasRow && position == 0) {
             position = 1
             true
         } else {
@@ -71,9 +75,9 @@ internal class GeneratedKeysResultSet(
         }
     }
 
-    override fun close() {
+    override fun close(): Unit = operationLock.withLock {
         if (closed) {
-            return
+            return@withLock
         }
         closed = true
         (statement as? JdbcStatement)?.onResultSetClosed(this)
@@ -81,7 +85,7 @@ internal class GeneratedKeysResultSet(
 
     override fun wasNull(): Boolean = false
 
-    override fun getString(columnIndex: Int): String {
+    override fun getString(columnIndex: Int): String = operationLock.withLock {
         checkClosed()
         if (position == 0) {
             throw SQLException("Before first row")
@@ -89,7 +93,7 @@ internal class GeneratedKeysResultSet(
         if (columnIndex != 1) {
             throw SQLException("Invalid column index: $columnIndex")
         }
-        return generatedKey.toString()
+        return@withLock generatedKey.toString()
     }
 
     override fun getString(columnLabel: String): String = getString(1)
@@ -110,7 +114,7 @@ internal class GeneratedKeysResultSet(
 
     override fun getInt(columnLabel: String): Int = getInt(1)
 
-    override fun getLong(columnIndex: Int): Long {
+    override fun getLong(columnIndex: Int): Long = operationLock.withLock {
         checkClosed()
         if (position == 0) {
             throw SQLException("Before first row")
@@ -118,7 +122,7 @@ internal class GeneratedKeysResultSet(
         if (columnIndex != 1) {
             throw SQLException("Invalid column index: $columnIndex")
         }
-        return generatedKey
+        return@withLock generatedKey
     }
 
     override fun getLong(columnLabel: String): Long = getLong(1)
@@ -200,9 +204,9 @@ internal class GeneratedKeysResultSet(
 
     override fun getObject(columnLabel: String, map: Map<String, Class<*>>?): Any = generatedKey
 
-    override fun <T> getObject(columnIndex: Int, type: Class<T>?): T {
+    override fun <T> getObject(columnIndex: Int, type: Class<T>?): T = operationLock.withLock {
         @Suppress("UNCHECKED_CAST")
-        return generatedKey as T
+        return@withLock generatedKey as T
     }
 
     override fun <T> getObject(columnLabel: String, type: Class<T>?): T = getObject(1, type)
@@ -213,37 +217,37 @@ internal class GeneratedKeysResultSet(
 
     override fun getCharacterStream(columnLabel: String): Reader? = null
 
-    override fun isBeforeFirst(): Boolean = position == 0
+    override fun isBeforeFirst(): Boolean = operationLock.withLock { position == 0 }
 
-    override fun isAfterLast(): Boolean = position > 1
+    override fun isAfterLast(): Boolean = operationLock.withLock { position > 1 }
 
-    override fun isFirst(): Boolean = position == 1
+    override fun isFirst(): Boolean = operationLock.withLock { position == 1 }
 
-    override fun isLast(): Boolean = position == 1
+    override fun isLast(): Boolean = operationLock.withLock { position == 1 }
 
-    override fun beforeFirst() {
+    override fun beforeFirst(): Unit = operationLock.withLock {
         checkClosed()
         position = 0
     }
 
-    override fun afterLast() {
+    override fun afterLast(): Unit = operationLock.withLock {
         checkClosed()
         position = 2
     }
 
-    override fun first(): Boolean {
+    override fun first(): Boolean = operationLock.withLock {
         checkClosed()
         position = 1
-        return true
+        return@withLock true
     }
 
     override fun last(): Boolean = first()
 
-    override fun getRow(): Int = if (position == 1) 1 else 0
+    override fun getRow(): Int = operationLock.withLock { if (position == 1) { 1 } else { 0 } }
 
-    override fun absolute(row: Int): Boolean {
+    override fun absolute(row: Int): Boolean = operationLock.withLock {
         checkClosed()
-        return when (row) {
+        return@withLock when (row) {
             1 -> {
                 position = 1
                 true
@@ -255,19 +259,19 @@ internal class GeneratedKeysResultSet(
         }
     }
 
-    override fun relative(rows: Int): Boolean {
+    override fun relative(rows: Int): Boolean = operationLock.withLock {
         checkClosed()
         position += rows
-        return position == 1
+        return@withLock position == 1
     }
 
-    override fun previous(): Boolean {
+    override fun previous(): Boolean = operationLock.withLock {
         checkClosed()
         if (position > 0) position--
-        return position == 1
+        return@withLock position == 1
     }
 
-    override fun setFetchDirection(direction: Int) {
+    override fun setFetchDirection(direction: Int): Unit = operationLock.withLock {
         if (direction != ResultSet.FETCH_FORWARD) {
             throw SQLFeatureNotSupportedException()
         }
@@ -503,7 +507,7 @@ internal class GeneratedKeysResultSet(
 
     override fun getHoldability(): Int = ResultSet.CLOSE_CURSORS_AT_COMMIT
 
-    override fun isClosed(): Boolean = closed
+    override fun isClosed(): Boolean = operationLock.withLock { closed }
 
     override fun updateNString(columnIndex: Int, nString: String?) = throw SQLFeatureNotSupportedException()
 
@@ -553,10 +557,10 @@ internal class GeneratedKeysResultSet(
 
     override fun updateNCharacterStream(columnLabel: String, reader: Reader?) = throw SQLFeatureNotSupportedException()
 
-    override fun <T> unwrap(iface: Class<T>?): T {
+    override fun <T> unwrap(iface: Class<T>?): T = operationLock.withLock {
         if (iface?.isAssignableFrom(this::class.java) == true) {
             @Suppress("UNCHECKED_CAST")
-            return this as T
+            return@withLock this as T
         }
         throw SQLException("Cannot unwrap to ${iface?.name}")
     }

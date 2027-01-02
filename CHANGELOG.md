@@ -11,6 +11,7 @@ Change Log
 * SQLCipher 4.22.0.
 * Support boxed numeric, BigDecimal and temporal targets in JDBC getObject.
 * Route JDBC SQL transaction commands through the managed session.
+* Serialize JDBC operations sharing a connection.
 
 ## Version 1.7.6
 

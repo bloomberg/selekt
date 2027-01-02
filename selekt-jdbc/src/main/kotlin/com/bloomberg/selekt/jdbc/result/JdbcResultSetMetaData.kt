@@ -21,103 +21,104 @@ import com.bloomberg.selekt.jdbc.util.TypeMapping
 import java.sql.ResultSetMetaData
 import java.sql.SQLException
 import java.sql.Types
-import javax.annotation.concurrent.NotThreadSafe
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * @since 0.28.0
  */
-@NotThreadSafe
 internal class JdbcResultSetMetaData(
-    private val cursor: ICursor
+    private val cursor: ICursor,
+    private val operationLock: ReentrantLock = ReentrantLock()
 ) : ResultSetMetaData {
     companion object {
         private const val BIGINT_DISPLAY_SIZE = 20
         private const val DOUBLE_DISPLAY_SIZE = 24
     }
 
-    override fun getColumnCount(): Int = cursor.columnCount
+    override fun getColumnCount(): Int = operationLock.withLock { cursor.columnCount }
 
-    override fun isAutoIncrement(column: Int): Boolean {
+    override fun isAutoIncrement(column: Int): Boolean = operationLock.withLock {
         validateColumnIndex(column)
-        return false
+        return@withLock false
     }
 
-    override fun isCaseSensitive(column: Int): Boolean {
+    override fun isCaseSensitive(column: Int): Boolean = operationLock.withLock {
         validateColumnIndex(column)
-        return getColumnType(column) == Types.VARCHAR
+        return@withLock getColumnType(column) == Types.VARCHAR
     }
 
-    override fun isSearchable(column: Int): Boolean {
+    override fun isSearchable(column: Int): Boolean = operationLock.withLock {
         validateColumnIndex(column)
-        return true
+        return@withLock true
     }
 
-    override fun isCurrency(column: Int): Boolean {
+    override fun isCurrency(column: Int): Boolean = operationLock.withLock {
         validateColumnIndex(column)
-        return false
+        return@withLock false
     }
 
-    override fun isNullable(column: Int): Int {
+    override fun isNullable(column: Int): Int = operationLock.withLock {
         validateColumnIndex(column)
-        return ResultSetMetaData.columnNullableUnknown
+        return@withLock ResultSetMetaData.columnNullableUnknown
     }
 
-    override fun isSigned(column: Int): Boolean {
+    override fun isSigned(column: Int): Boolean = operationLock.withLock {
         validateColumnIndex(column)
-        return when (getColumnType(column)) {
+        return@withLock when (getColumnType(column)) {
             Types.BIGINT, Types.DOUBLE -> true
             else -> false
         }
     }
 
-    override fun getColumnDisplaySize(column: Int): Int {
+    override fun getColumnDisplaySize(column: Int): Int = operationLock.withLock {
         validateColumnIndex(column)
-        return when (getColumnType(column)) {
+        return@withLock when (getColumnType(column)) {
             Types.BIGINT -> BIGINT_DISPLAY_SIZE
             Types.DOUBLE -> DOUBLE_DISPLAY_SIZE
             else -> Integer.MAX_VALUE
         }
     }
 
-    override fun getColumnLabel(column: Int): String {
+    override fun getColumnLabel(column: Int): String = operationLock.withLock {
         validateColumnIndex(column)
-        return cursor.columnName(column - 1)
+        return@withLock cursor.columnName(column - 1)
     }
 
-    override fun getColumnName(column: Int): String {
+    override fun getColumnName(column: Int): String = operationLock.withLock {
         validateColumnIndex(column)
-        return cursor.columnMetadata(column - 1)?.originName ?: cursor.columnName(column - 1)
+        return@withLock cursor.columnMetadata(column - 1)?.originName ?: cursor.columnName(column - 1)
     }
 
-    override fun getSchemaName(column: Int): String {
+    override fun getSchemaName(column: Int): String = operationLock.withLock {
         validateColumnIndex(column)
-        return cursor.columnMetadata(column - 1)?.databaseName.orEmpty()
+        return@withLock cursor.columnMetadata(column - 1)?.databaseName.orEmpty()
     }
 
-    override fun getPrecision(column: Int): Int {
+    override fun getPrecision(column: Int): Int = operationLock.withLock {
         validateColumnIndex(column)
-        return TypeMapping.getPrecision(getColumnType(column))
+        return@withLock TypeMapping.getPrecision(getColumnType(column))
     }
 
-    override fun getScale(column: Int): Int {
+    override fun getScale(column: Int): Int = operationLock.withLock {
         validateColumnIndex(column)
-        return TypeMapping.getScale(getColumnType(column))
+        return@withLock TypeMapping.getScale(getColumnType(column))
     }
 
-    override fun getTableName(column: Int): String {
+    override fun getTableName(column: Int): String = operationLock.withLock {
         validateColumnIndex(column)
-        return cursor.columnMetadata(column - 1)?.tableName.orEmpty()
+        return@withLock cursor.columnMetadata(column - 1)?.tableName.orEmpty()
     }
 
-    override fun getCatalogName(column: Int): String {
+    override fun getCatalogName(column: Int): String = operationLock.withLock {
         validateColumnIndex(column)
-        return ""
+        return@withLock ""
     }
 
-    override fun getColumnType(column: Int): Int {
+    override fun getColumnType(column: Int): Int = operationLock.withLock {
         validateColumnIndex(column)
         val declaredType = cursor.columnMetadata(column - 1)?.declaredType
-        return if (declaredType != null) {
+        return@withLock if (declaredType != null) {
             TypeMapping.toJdbcType(declaredType)
         } else if (hasCurrentRow()) {
             TypeMapping.toJdbcType(cursor.type(column - 1))
@@ -129,30 +130,30 @@ internal class JdbcResultSetMetaData(
     private fun hasCurrentRow(): Boolean = cursor.isForwardOnly ||
         cursor.position() >= 0 && !cursor.isBeforeFirst() && !cursor.isAfterLast()
 
-    override fun getColumnTypeName(column: Int): String {
+    override fun getColumnTypeName(column: Int): String = operationLock.withLock {
         validateColumnIndex(column)
-        return cursor.columnMetadata(column - 1)?.declaredType ?: TypeMapping.getJdbcTypeName(getColumnType(column))
+        return@withLock cursor.columnMetadata(column - 1)?.declaredType ?: TypeMapping.getJdbcTypeName(getColumnType(column))
     }
 
-    override fun isReadOnly(column: Int): Boolean {
+    override fun isReadOnly(column: Int): Boolean = operationLock.withLock {
         validateColumnIndex(column)
-        return true
+        return@withLock true
     }
 
-    override fun isWritable(column: Int): Boolean {
+    override fun isWritable(column: Int): Boolean = operationLock.withLock {
         validateColumnIndex(column)
-        return false
+        return@withLock false
     }
 
-    override fun isDefinitelyWritable(column: Int): Boolean {
+    override fun isDefinitelyWritable(column: Int): Boolean = operationLock.withLock {
         validateColumnIndex(column)
-        return false
+        return@withLock false
     }
 
-    override fun getColumnClassName(column: Int): String {
+    override fun getColumnClassName(column: Int): String = operationLock.withLock {
         validateColumnIndex(column)
         val jdbcType = getColumnType(column)
-        return TypeMapping.getJavaClassName(jdbcType)
+        return@withLock TypeMapping.getJavaClassName(jdbcType)
     }
 
     override fun <T> unwrap(iface: Class<T>): T = if (iface.isAssignableFrom(this::class.java)) {
