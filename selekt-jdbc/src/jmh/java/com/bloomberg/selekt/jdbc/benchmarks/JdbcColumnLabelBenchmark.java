@@ -27,6 +27,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Properties;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
@@ -55,6 +56,12 @@ public class JdbcColumnLabelBenchmark {
 
     @Param({"4", "16", "64", "256"})
     int columnCount;
+
+    @Param({"EXACT", "MIXED"})
+    String labelCase;
+
+    @Param({"FORWARD_ONLY", "SCROLLABLE"})
+    String cursorType;
 
     private File databaseFile;
     private Connection connection;
@@ -87,10 +94,13 @@ public class JdbcColumnLabelBenchmark {
             if (column != 0) {
                 sql.append(',');
             }
-            labels[column] = "column_" + column;
-            sql.append("value AS ").append(labels[column]);
+            final String name = "column_" + column;
+            labels[column] = "EXACT".equals(labelCase) ? name : name.toUpperCase(Locale.ROOT);
+            sql.append("value AS ").append(name);
         }
-        query = connection.prepareStatement(sql.append(" FROM bench").toString());
+        final int resultSetType = "SCROLLABLE".equals(cursorType)
+            ? ResultSet.TYPE_SCROLL_SENSITIVE : ResultSet.TYPE_FORWARD_ONLY;
+        query = connection.prepareStatement(sql.append(" FROM bench").toString(), resultSetType, ResultSet.CONCUR_READ_ONLY);
     }
 
     @TearDown(Level.Trial)
