@@ -387,18 +387,18 @@ internal class JdbcTransactionOwnershipTest {
     }
 
     @Test
-    fun transactionRejectsSequentialThreadHandoff() = assertTransactionRejectsSequentialThreadHandoff(
+    fun transactionAllowsSequentialThreadHandoff() = assertTransactionAllowsSequentialThreadHandoff(
         "thread-handoff",
         ::startPlatformThread
     )
 
     @Test
-    fun transactionRejectsSequentialVirtualThreadHandoff() {
+    fun transactionAllowsSequentialVirtualThreadHandoff() {
         assumeVirtualThreads()
-        assertTransactionRejectsSequentialThreadHandoff("virtual-thread-handoff", ::startVirtualThread)
+        assertTransactionAllowsSequentialThreadHandoff("virtual-thread-handoff", ::startVirtualThread)
     }
 
-    private fun assertTransactionRejectsSequentialThreadHandoff(
+    private fun assertTransactionAllowsSequentialThreadHandoff(
         databaseName: String,
         startThread: (Runnable) -> Thread
     ) {
@@ -410,12 +410,7 @@ internal class JdbcTransactionOwnershipTest {
                 connection.createStatement().use {
                     it.executeUpdate("INSERT INTO test(value) VALUES ('main')")
                 }
-                val failure = AtomicReference<Throwable?>()
-                startThread(Runnable {
-                    runCatching(connection::rollback).onFailure(failure::set)
-                }).join()
-                assertTrue(failure.get() is SQLException)
-                assertTrue(failure.get()?.message.orEmpty().contains("owned by another thread"))
+                runOnAnotherThread(startThread, connection::rollback)
                 assertEquals(0, rowCount(observer))
                 connection.rollback()
                 assertEquals(0, rowCount(connection))
@@ -468,6 +463,136 @@ internal class JdbcTransactionOwnershipTest {
                 assertEquals(1, rowCount(second))
             }
         }
+    }
+
+    @Test
+    fun transactionCanCommitWithAPreparedStatementOnAnotherThread() {
+        val url = newDatabaseUrl("commit-handoff")
+        createSchema(url)
+        DriverManager.getConnection(url).use { connection ->
+            connection.autoCommit = false
+            connection.prepareStatement("INSERT INTO test(value) VALUES (?)").use { statement ->
+                statement.setString(1, "first")
+                statement.executeUpdate()
+                runOnAnotherThread {
+                    statement.setString(1, "second")
+                    assertEquals(1, statement.executeUpdate())
+                    assertEquals(2, rowCount(connection))
+                    connection.commit()
+                }
+            }
+            connection.autoCommit = true
+            assertEquals(2, rowCount(connection))
+        }
+    }
+
+    @Test
+    fun movedTransactionRejectsCompetingConnectionOnItsCurrentThread() {
+        val url = newDatabaseUrl("current-thread-owner")
+        createSchema(url)
+        DriverManager.getConnection(url).use { owner ->
+            DriverManager.getConnection(url).use { competitor ->
+                owner.autoCommit = false
+                insertValue(owner)
+                runOnAnotherThread {
+                    assertEquals(1, rowCount(owner))
+                    val failure = assertFailsWith<SQLException> { insertValue(competitor) }
+                    assertTrue(failure.message.orEmpty().contains("owned by another JDBC connection"))
+                    owner.rollback()
+                }
+                assertEquals(0, rowCount(competitor))
+            }
+        }
+    }
+
+    @Test
+    fun closingOnAnotherThreadUpdatesOwnershipBeforeRollbackCallbacks() {
+        val url = newDatabaseUrl("close-handoff-listener")
+        createSchema(url)
+        DriverManager.getConnection(url).use { owner ->
+            DriverManager.getConnection(url).use { competitor ->
+                val callbackFailure = AtomicReference<Throwable?>()
+                var callbackCount = 0
+                (owner as JdbcConnection).withSession {
+                    beginImmediateTransactionWithListener(object : SQLTransactionListener {
+                        override fun onBegin() = Unit
+
+                        override fun onCommit() = Unit
+
+                        override fun onRollback() {
+                            ++callbackCount
+                            runCatching {
+                                assertSecondConnectionCannotWrite(competitor)
+                            }.onFailure(callbackFailure::set)
+                        }
+                    })
+                    exec("INSERT INTO test(value) VALUES ('uncommitted')")
+                }
+
+                runOnAnotherThread(owner::close)
+
+                assertEquals(1, callbackCount)
+                callbackFailure.get()?.let { throw it }
+                assertTrue(owner.isClosed)
+                assertEquals(0, rowCount(competitor))
+                insertValue(competitor)
+                assertEquals(1, rowCount(competitor))
+            }
+        }
+    }
+
+    @Test
+    fun transactionCanMoveBackAcrossThreadsWithSavepointsAndRecoverAfterFailure() {
+        val url = newDatabaseUrl("repeated-handoff")
+        createSchema(url)
+        DriverManager.getConnection(url).use { owner ->
+            DriverManager.getConnection(url).use { observer ->
+                owner.autoCommit = false
+                owner.createStatement().use { statement ->
+                    statement.executeUpdate("INSERT INTO test(id, value) VALUES (1, 'outer')")
+                }
+                val savepoint = owner.setSavepoint("before_handoff")
+                runOnAnotherThread {
+                    insertValue(owner)
+                    assertFailsWith<SQLException> {
+                        owner.createStatement().use { statement ->
+                            statement.executeUpdate("INSERT INTO test(id, value) VALUES (1, 'duplicate')")
+                        }
+                    }
+                    assertEquals(2, rowCount(owner))
+                    assertOwnedByAnotherConnection { insertValue(observer) }
+                }
+                owner.rollback(savepoint)
+                assertEquals(1, rowCount(owner))
+                assertOwnedByAnotherConnection { insertValue(observer) }
+                assertEquals(0, rowCount(observer))
+                runOnAnotherThread(owner::commit)
+                assertEquals(1, rowCount(observer))
+                insertValue(owner)
+                runOnAnotherThread(owner::rollback)
+                assertEquals(1, rowCount(observer))
+                insertValue(observer)
+                assertEquals(2, rowCount(observer))
+            }
+        }
+    }
+
+    private fun insertValue(connection: Connection) {
+        connection.createStatement().use { it.executeUpdate("INSERT INTO test(value) VALUES ('value')") }
+    }
+
+    private fun runOnAnotherThread(block: () -> Unit) = runOnAnotherThread(::startPlatformThread, block)
+
+    private fun runOnAnotherThread(startThread: (Runnable) -> Thread, block: () -> Unit) {
+        val failure = AtomicReference<Throwable?>()
+        val worker = startThread(Runnable { runCatching(block).onFailure(failure::set) })
+        worker.join(2_000)
+        if (worker.isAlive) {
+            worker.interrupt()
+            worker.join(2_000)
+        }
+        assertFalse(worker.isAlive)
+        failure.get()?.let { throw it }
     }
 
     private fun startPlatformThread(task: Runnable): Thread = Thread(task).apply { start() }
