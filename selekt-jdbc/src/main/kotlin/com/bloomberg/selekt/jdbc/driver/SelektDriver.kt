@@ -82,6 +82,9 @@ internal const val DEFAULT_JDBC_POOL_SIZE = 4
  * Transactions belong to the JDBC connection and support sequential handoff between threads.
  * Competing logical connections on the transaction's active thread are rejected to avoid a writer-pool deadlock.
  *
+ * Database metadata filters table kinds and matches table patterns without ASCII case sensitivity,
+ * and reports declared column sizes and index key columns. Imported-key metadata remains explicitly unsupported.
+ *
  * A private in-memory database is released when its final JDBC connection closes. Use an explicitly
  * owned [SelektDataSource] to retain an in-memory database between connections.
  *

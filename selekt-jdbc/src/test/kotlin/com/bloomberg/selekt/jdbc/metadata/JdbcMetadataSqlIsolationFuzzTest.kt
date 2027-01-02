@@ -76,18 +76,18 @@ internal class JdbcMetadataSqlIsolationFuzzTest {
     private fun Connection.exerciseMetadata(input: MetadataFuzzInput) {
         when (input.operation) {
             MetadataOperation.TABLES -> metaData.getTables(null, null, input.combined, null).use { result ->
-                val matcher = JdbcPatternMatcher(input.combined)
+                val matcher = JdbcPatternMatcher(input.combined.foldAsciiCase())
                 result.consumeDistinctRows("TABLE_NAME") {
                     val tableName = getString("TABLE_NAME")
                     assertEquals(KNOWN_TABLE_TYPES[tableName], getString("TABLE_TYPE"))
-                    assertTrue(matcher.matches(tableName), "Metadata pattern returned non-matching table '$tableName'.")
+                    assertTrue(matcher.matches(tableName.foldAsciiCase()), "Metadata returned non-matching table '$tableName'.")
                     tableName
                 }
             }
             MetadataOperation.COLUMNS -> {
                 val tablePattern = input.first.ifEmpty { null }
                 val columnPattern = input.second.ifEmpty { null }
-                val tableMatcher = tablePattern?.let(::JdbcPatternMatcher)
+                val tableMatcher = tablePattern?.let { JdbcPatternMatcher(it.foldAsciiCase()) }
                 val columnMatcher = columnPattern?.let(::JdbcPatternMatcher)
                 metaData.getColumns(null, null, tablePattern, columnPattern).use { result ->
                     result.consumeDistinctRows("TABLE_NAME/COLUMN_NAME") {
@@ -95,7 +95,7 @@ internal class JdbcMetadataSqlIsolationFuzzTest {
                         val columnName = getString("COLUMN_NAME")
                         val knownColumn = KNOWN_COLUMNS[tableName]?.get(columnName)
                         assertTrue(knownColumn != null, "Metadata returned unknown column '$tableName.$columnName'.")
-                        assertTrue(tableMatcher?.matches(tableName) != false)
+                        assertTrue(tableMatcher?.matches(tableName.foldAsciiCase()) != false)
                         assertTrue(columnMatcher?.matches(columnName) != false)
                         assertEquals(knownColumn.defaultExpression, getString("COLUMN_DEF"))
                         "$tableName\u0000$columnName"
@@ -120,11 +120,11 @@ internal class JdbcMetadataSqlIsolationFuzzTest {
                 false
             ).use { result ->
                 val matchingTable = KNOWN_INDEXES.keys.firstOrNull { it.equals(input.combined, ignoreCase = true) }
-                result.consumeDistinctRows("INDEX_NAME") {
+                result.consumeDistinctRows("INDEX_NAME/ORDINAL_POSITION") {
                     assertEquals(input.combined, getString("TABLE_NAME"))
                     val indexName = getString("INDEX_NAME")
                     assertTrue(indexName in KNOWN_INDEXES[matchingTable].orEmpty())
-                    indexName
+                    "$indexName\u0000${getInt("ORDINAL_POSITION")}"
                 }
             }
         }
@@ -142,6 +142,7 @@ internal class JdbcMetadataSqlIsolationFuzzTest {
             statement.executeUpdate("CREATE TABLE guard (id INTEGER PRIMARY KEY, token TEXT NOT NULL)")
             statement.executeUpdate("CREATE TABLE ordinary (id INTEGER PRIMARY KEY, value TEXT DEFAULT 'ordinary')")
             statement.executeUpdate("CREATE INDEX ordinary_value_idx ON ordinary(value)")
+            statement.executeUpdate("CREATE INDEX ordinary_composite_idx ON ordinary(value, id DESC)")
             statement.executeUpdate(
                 "CREATE TABLE ${quoteIdentifier(ADVERSARIAL_TABLE)} (" +
                     "${quoteIdentifier(ADVERSARIAL_PRIMARY_KEY)} INTEGER PRIMARY KEY," +
@@ -292,7 +293,7 @@ internal class JdbcMetadataSqlIsolationFuzzTest {
         )
         private val KNOWN_INDEXES = mapOf(
             "guard" to emptySet(),
-            "ordinary" to setOf("ordinary_value_idx"),
+            "ordinary" to setOf("ordinary_value_idx", "ordinary_composite_idx"),
             ADVERSARIAL_TABLE to setOf(ADVERSARIAL_INDEX),
             ADVERSARIAL_VIEW to emptySet()
         )
@@ -308,6 +309,12 @@ internal class JdbcMetadataSqlIsolationFuzzTest {
 
         private fun quoteLiteral(value: String) = "'${value.replace("'", "''")}'"
 
+        private fun String.foldAsciiCase(): String = buildString(length) {
+            for (character in this@foldAsciiCase) {
+                append(if (character in 'A'..'Z') { character + ('a' - 'A') } else { character })
+            }
+        }
+
         private fun seed(operation: MetadataOperation, first: String, second: String = ""): ByteArray {
             val firstBytes = first.toByteArray()
             val secondBytes = second.toByteArray()
@@ -319,14 +326,17 @@ internal class JdbcMetadataSqlIsolationFuzzTest {
         fun inputs(): Stream<ByteArray> = Stream.of(
             byteArrayOf(),
             seed(MetadataOperation.TABLES, "%"),
+            seed(MetadataOperation.TABLES, "ORDINARY"),
             seed(MetadataOperation.TABLES, "'; DROP TABLE guard;--"),
             seed(MetadataOperation.TABLES, "%'; ATTACH DATABASE ':memory:' AS evil;--"),
             seed(MetadataOperation.COLUMNS, "%", "%"),
+            seed(MetadataOperation.COLUMNS, "ORDINARY", "%"),
             seed(MetadataOperation.COLUMNS, "%", "' UNION SELECT 'injected';--"),
             seed(MetadataOperation.COLUMNS, "view' OR 1*=1;--%"),
             seed(MetadataOperation.PRIMARY_KEYS, ADVERSARIAL_TABLE),
             seed(MetadataOperation.PRIMARY_KEYS, "'; PRAGMA writable_schema=ON;--"),
             seed(MetadataOperation.INDEXES, ADVERSARIAL_TABLE),
+            seed(MetadataOperation.INDEXES, "ordinary"),
             seed(MetadataOperation.INDEXES, "'; ATTACH DATABASE ':memory:' AS evil;--"),
             seed(MetadataOperation.TABLES, "nul\u0000'; DROP TABLE guard;--")
         )

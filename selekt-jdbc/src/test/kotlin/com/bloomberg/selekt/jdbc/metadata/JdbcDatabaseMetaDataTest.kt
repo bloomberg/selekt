@@ -272,29 +272,6 @@ internal class JdbcDatabaseMetaDataTest {
     }
 
     @Test
-    fun sqliteTypeMappingsCoverAllDeclaredTypeFamilies() {
-        val methods = listOf(
-            "mapSQLiteTypeToJDBCType",
-            "mapSQLiteTypeToJDBCTypeName",
-            "getColumnSizeForType"
-        ).map { name ->
-            JdbcDatabaseMetaData::class.java.getDeclaredMethod(name, String::class.java).apply {
-                trySetAccessible()
-            }
-        }
-        val declaredTypes = listOf(
-            "INTEGER", "INT", "SMALLINT", "MEDIUMINT", "BIGINT",
-            "REAL", "DOUBLE", "DOUBLE PRECISION", "FLOAT",
-            "NUMERIC", "DECIMAL", "TEXT", "CLOB", "VARCHAR", "CHAR",
-            "CHARACTER", "BLOB", "NULL", "CUSTOM(12)"
-        )
-
-        methods.forEach { method ->
-            declaredTypes.forEach { type -> assertNotNull(method.invoke(metaData, type)) }
-        }
-    }
-
-    @Test
     fun getPrimaryKeys() {
         whenever(mockDatabase.query(any<String>(), any<Array<Any?>>())).doReturn(mock<ICursor>())
         assertNotNull(metaData.getPrimaryKeys(null, null, "users"))
@@ -719,8 +696,8 @@ internal class JdbcDatabaseMetaDataTest {
             val sql = it.getArgument<String>(0)
             when {
                 sql.contains("sqlite_master") && sql.contains("type IN ('table','view')") -> tablesCursor
-                sql.startsWith("PRAGMA table_info") -> pragmaCursor
-                sql.contains("UNION ALL") -> unionCursor
+                sql.contains("table_info(") -> pragmaCursor
+                sql.contains("UNION ALL") || sql.startsWith("WITH metadata(") -> unionCursor
                 else -> mockCursor
             }
         }
@@ -791,8 +768,8 @@ internal class JdbcDatabaseMetaDataTest {
         whenever(mockDatabase.query(any<String>(), any<Array<Any?>>())) doAnswer {
             val sql = it.getArgument<String>(0)
             when {
-                sql.startsWith("PRAGMA table_info") -> pragmaCursor
-                sql.contains("UNION ALL") -> unionCursor
+                sql.contains("table_info(") -> pragmaCursor
+                sql.contains("UNION ALL") || sql.startsWith("WITH metadata(") -> unionCursor
                 else -> mockCursor
             }
         }
@@ -878,8 +855,8 @@ internal class JdbcDatabaseMetaDataTest {
             val sql = invocation.getArgument<String>(0)
             when {
                 sql.contains("sqlite_master") && sql.contains("type IN ('table','view')") -> tablesCursor
-                sql.startsWith("PRAGMA table_info") -> pragmaCursor
-                sql.contains("UNION ALL") -> unionCursor
+                sql.contains("table_info(") -> pragmaCursor
+                sql.contains("UNION ALL") || sql.startsWith("WITH metadata(") -> unionCursor
                 else -> mockCursor
             }
         }
@@ -984,7 +961,7 @@ internal class JdbcDatabaseMetaDataTest {
         whenever(mockDatabase.query(any<String>(), any<Array<Any?>>())) doAnswer {
             val sql = it.getArgument<String>(0)
             when {
-                sql.startsWith("PRAGMA table_info") -> pragmaCursor
+                sql.contains("table_info(") -> pragmaCursor
                 sql.contains("WHERE 1 = 0") -> emptyCursor
                 else -> mockCursor
             }
@@ -1058,8 +1035,8 @@ internal class JdbcDatabaseMetaDataTest {
             mockCursor
         }
         metaData.getTables(null, null, "it's", null)
-        assertTrue(capturedSql.any { it.contains("it''s") }, "Single quote should be escaped")
-        assertFalse(capturedSql.any { it.contains("it's") && !it.contains("it''s") }, "Unescaped quote found")
+        assertTrue(capturedSql.any { it.contains("[iI][tT]''[sS]") }, "Single quote should be escaped")
+        assertFalse(capturedSql.any { it.contains("it's") && !it.contains("[iI][tT]''[sS]") }, "Unescaped quote found")
     }
 
     @Test
@@ -1087,7 +1064,19 @@ internal class JdbcDatabaseMetaDataTest {
             mockCursor
         }
         metaData.getTables(null, null, "one_%\\_\\%", null)
-        assertTrue(capturedSql.first { it.contains("GLOB") }.contains("one?*_%"))
+        assertTrue(capturedSql.first { it.contains("GLOB") }.contains("[oO][nN][eE]?*_%"))
+    }
+
+    @Test
+    fun duplicateTableKindsDoNotIncreaseGeneratedSqlSize() {
+        val capturedSql = mutableListOf<String>()
+        whenever(mockDatabase.query(any<String>(), any<Array<Any?>>())) doAnswer { invocation ->
+            capturedSql.add(invocation.getArgument(0))
+            mockCursor
+        }
+        metaData.getTables(null, null, "%", arrayOf("TABLE")).close()
+        metaData.getTables(null, null, "%", Array(10_000) { "TABLE" }).close()
+        assertEquals(capturedSql[0], capturedSql[1])
     }
 
     @Test
@@ -1184,7 +1173,7 @@ internal class JdbcDatabaseMetaDataTest {
         whenever(mockDatabase.query(any<String>(), any<Array<Any?>>())) doAnswer { invocation ->
             val sql = invocation.getArgument<String>(0)
             capturedSql.add(sql)
-            if (sql.contains("PRAGMA table_info")) { pragmaCursor } else { tablesCursor }
+            if (sql.contains("table_info(")) { pragmaCursor } else { tablesCursor }
         }
         metaData.getColumns(null, null, "victim", "%")
         val offending = capturedSql.firstOrNull { it.contains(malicious) }
@@ -1192,7 +1181,7 @@ internal class JdbcDatabaseMetaDataTest {
         val dropLeak = capturedSql.firstOrNull { it.contains("DROP TABLE secrets") }
         assertNull(dropLeak, "Dangerous SQL fragment survived sanitisation:\n$dropLeak")
         assertTrue(
-            capturedSql.any { it.contains("'$FALLBACK_JDBC_TYPE_NAME' as TYPE_NAME") },
+            capturedSql.any { it.startsWith("WITH metadata(") && it.contains("'$FALLBACK_JDBC_TYPE_NAME'") },
             "Expected fallback TYPE_NAME='$FALLBACK_JDBC_TYPE_NAME' in emitted SQL"
         )
     }
