@@ -18,12 +18,115 @@ package com.bloomberg.selekt.jdbc.util
 
 import org.junit.jupiter.api.Test
 import java.sql.SQLException
+import java.sql.SQLFeatureNotSupportedException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 
 internal class ConnectionURLTest {
+    @Test
+    fun decodedEmptyPropertyNamesAreIgnored() {
+        val parsed = ConnectionURL.parse("jdbc:sqlite:database.db?%20=ignored&=ignored")
+        assertTrue(parsed.properties.isEmpty)
+        assertEquals("jdbc:sqlite:database.db", parsed.toString())
+    }
+
+    @Test
+    fun renderedPropertyNamesRetainEncodedDelimiters() {
+        val parsed = ConnectionURL.parse("jdbc:sqlite:database.db?a%2Bb=value&c%26d=other&e%3Df=third")
+        val reparsed = ConnectionURL.parse(parsed.toString())
+        assertEquals(parsed.properties, reparsed.properties)
+        assertEquals(parsed.toString(), reparsed.toString())
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["literal%.db", "literal%2.db", "literal%GG.db", "literal%６F.db"])
+    fun sqliteUriPathsAllowLiteralInvalidPercentEscapes(path: String) {
+        val url = "jdbc:sqlite:file:$path?mode=rwc&other=literal%"
+        val parsed = ConnectionURL.parse(url)
+        assertFalse(parsed.isInMemoryDatabase)
+        assertFalse(parsed.isReadOnly)
+        assertEquals("literal%", parsed.getProperty("other"))
+        assertEquals(url, parsed.toString())
+    }
+
+    @Test
+    fun sqliteUriComponentsKeepLiteralPlusAndDecodeUtf8() {
+        val parsed = ConnectionURL.parse("jdbc:sqlite:file:database.db?other=a+b&unicode=caf%C3%A9")
+        assertEquals("a+b", parsed.getProperty("other"))
+        assertEquals("café", parsed.getProperty("unicode"))
+        assertFalse(ConnectionURL.parse("jdbc:sqlite:file::mem%６Fry:").isInMemoryDatabase)
+        assertFalse(ConnectionURL.containsEncryptionKey("jdbc:sqlite:file:database.db#ignored?key=ignored"))
+    }
+
+    @Test
+    fun sqliteUriFragmentDoesNotIntroduceJdbcProperties() {
+        val parsed = ConnectionURL.parse("jdbc:sqlite:file:database.db#ignored?busyTimeout=invalid&mode=memory")
+        assertTrue(parsed.properties.isEmpty)
+        assertFalse(parsed.isInMemoryDatabase)
+        assertFalse(parsed.isReadOnly)
+        assertEquals("jdbc:sqlite:file:database.db", parsed.toString())
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = [
+        "mode=ro&mode=rw",
+        "mode=rw&mode=ro",
+        "mode=ro&mode=ro",
+        "mode=memory&mode=memory",
+        "mode=rw&mode=rwc",
+        "mode=rwc&mode=rw",
+        "mode=ro&m%6Fde=rw",
+        "%6Dode=memory&mode=ro",
+        "mode%00ignored=ro&mode=rw",
+        "mode=ro&mode%00ignored=ro",
+        "mode=ro&mode",
+        "mode&mode=ro"
+    ])
+    fun duplicateDecodedUriModeParametersAreRejected(query: String) {
+        val failure = assertFailsWith<SQLFeatureNotSupportedException> {
+            ConnectionURL.parse("jdbc:sqlite:file:database.db?$query")
+        }
+        assertEquals("0A000", failure.sqlState)
+        assertEquals("Duplicate SQLite URI mode parameters are not supported", failure.message)
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = [
+        "mode=ro#ignored&mode=rw",
+        "mode=ro&other=mode%3Drw%26mode%3Dro",
+        "mode=ro&mode%3Dother=rw",
+        "mode=ro&mo%2564e=rw",
+        "mode=ro&Mode=rw"
+    ])
+    fun modeLikeContentOutsideParameterNamesDoesNotCountAsADuplicate(query: String) {
+        assertTrue(ConnectionURL.parse("jdbc:sqlite:file:database.db?$query").isReadOnly)
+    }
+
+    @Test
+    fun fragmentOnlyModeParametersAreIgnored() {
+        val parsed = ConnectionURL.parse("jdbc:sqlite:file:database.db#ignored?mode=ro&mode=rw")
+        assertFalse(parsed.isReadOnly)
+        assertFalse(parsed.isInMemoryDatabase)
+    }
+
+    @Test
+    fun repeatedDriverPropertiesKeepTheExistingLastValueBehaviour() {
+        val parsed = ConnectionURL.parse("jdbc:sqlite:database.db?poolSize=2&poolSize=4")
+        assertEquals(4, parsed.getIntProperty("poolSize"))
+    }
+
+    @Test
+    fun fileUriResourceLikeNamesRemainOrdinarySQLiteFileUris() {
+        val uri = "file::resource:ordinary.db"
+        val parsed = ConnectionURL.parse("jdbc:sqlite:$uri")
+        assertEquals(uri, parsed.databasePath)
+        assertFalse(parsed.isInMemoryDatabase)
+    }
+
     @Test
     fun javaStaticEntryPoints() {
         val parsed = ConnectionURL::class.java.getMethod("parse", String::class.java)

@@ -15,6 +15,7 @@ Change Log
 * Match SQLite integer-prefix conversion when reading JDBC text as int.
 * Preserve JDBC BigDecimal precision and scale without expanding large exponents.
 * Reduce JNI BLOB binding allocation and copying.
+* Preserve SQLite file URI modes, read-only access and memory database lifetimes in JDBC.
 
 ## Version 1.7.6
 

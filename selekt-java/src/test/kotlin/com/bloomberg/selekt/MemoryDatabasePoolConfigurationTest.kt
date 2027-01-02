@@ -75,7 +75,9 @@ internal class MemoryDatabasePoolConfigurationTest {
             "file:private?mode=mem%256Fry",
             "file:private?mode=mem%6Gry",
             "file:private?mode=memory%",
-            "file:private?mode=memory%0"
+            "file:private?mode=memory%0",
+            "file:private?mode=mem%６Fry",
+            "file::mem%６Fry:"
         ).forEach { path ->
             assertEquals(false, path.isInMemoryDatabase(), path)
             assertEquals(configuration.maxConnectionPoolSize, configuration.toPoolConfiguration(path).maxTotal, path)
