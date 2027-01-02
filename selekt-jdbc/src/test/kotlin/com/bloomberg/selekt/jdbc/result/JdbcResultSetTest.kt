@@ -299,6 +299,24 @@ internal class JdbcResultSetTest {
     }
 
     @Test
+    fun typedIntegerIntUsesOneTypeProbeAndOneValueRead() {
+        for (target in listOf(Int::class.java, Int::class.javaObjectType)) {
+            val cursor = mock<ICursor> {
+                whenever(it.columnCount) doReturn 1
+                whenever(it.type(0)) doReturn ColumnType.INTEGER
+                whenever(it.getLong(0)) doReturn 1024L
+            }
+
+            assertEquals(1024, JdbcResultSet(cursor, mockStatement).getObject(1, target))
+
+            verify(cursor).type(0)
+            verify(cursor).getLong(0)
+            verify(cursor, never()).isNull(0)
+            verify(cursor, never()).getDouble(0)
+        }
+    }
+
+    @Test
     fun typedRealIntUsesOneTypeProbeAndOneValueRead() {
         for (target in listOf(Int::class.java, Int::class.javaObjectType)) {
             val cursor = mock<ICursor> {
@@ -1310,7 +1328,7 @@ internal class JdbcResultSetTest {
     fun getDoubleTypeConversions() {
         mockCursor.run {
             whenever(isNull(0)) doReturn false
-            whenever(getInt(0)) doReturn 100
+            whenever(getLong(0)) doReturn 100L
         }
         assertEquals(100.0, resultSet.getDouble(1), 0.001)
         mockCursor.run {

@@ -50,6 +50,7 @@ internal class JdbcTypedObjectTest {
             Triple(Short::class.javaObjectType, "32768", "-32769"),
             Triple(Short::class.java, "32768.0", "-32769.0"),
             Triple(Int::class.javaObjectType, "2147483648", "-2147483649"),
+            Triple(Int::class.java, "2147483648", "-2147483649"),
             Triple(Int::class.java, "2147483648.0", "-2147483649.0"),
             Triple(Long::class.javaObjectType, "9223372036854775808.0", "-9223372036854777856.0"),
             Triple(Long::class.java, "9223372036854775808.0", "-9223372036854777856.0")
@@ -63,6 +64,38 @@ internal class JdbcTypedObjectTest {
                     assertFalse(rows.wasNull())
                 }
             }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = [ResultSet.TYPE_FORWARD_ONLY, ResultSet.TYPE_SCROLL_SENSITIVE])
+    fun nativeIntegerIntBoundariesPreserveNullAndUntypedValues(cursorType: Int) {
+        withRows("SELECT -2147483648, 2147483647, NULL", cursorType) { rows ->
+            for (target in listOf(Int::class.java, Int::class.javaObjectType)) {
+                assertEquals(Int.MIN_VALUE, rows.getObject(1, target))
+                assertFalse(rows.wasNull())
+                assertEquals(Int.MAX_VALUE, rows.getObject(2, target))
+                assertFalse(rows.wasNull())
+                assertNull(rows.getObject(3, target))
+                assertTrue(rows.wasNull())
+            }
+            assertEquals(Int.MIN_VALUE.toLong(), rows.getObject(1))
+            assertFalse(rows.wasNull())
+            assertEquals(Int.MAX_VALUE.toLong(), rows.getObject(2))
+            assertFalse(rows.wasNull())
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = [ResultSet.TYPE_FORWARD_ONLY, ResultSet.TYPE_SCROLL_SENSITIVE])
+    fun nativeIntegerPrimitiveLongPreservesLimitsAndNull(cursorType: Int) {
+        withRows("SELECT -9223372036854775808, 9223372036854775807, NULL", cursorType) { rows ->
+            assertEquals(Long.MIN_VALUE, rows.getObject(1, Long::class.java))
+            assertFalse(rows.wasNull())
+            assertEquals(Long.MAX_VALUE, rows.getObject(2, Long::class.java))
+            assertFalse(rows.wasNull())
+            assertNull(rows.getObject(3, Long::class.java))
+            assertTrue(rows.wasNull())
         }
     }
 

@@ -503,7 +503,7 @@ internal class JdbcResultSet(
         return@withLock try {
             val cursorIndex = columnIndex - 1
             when (columnType(cursorIndex)) {
-                ColumnType.INTEGER -> cursor.getInt(cursorIndex).toDouble()
+                ColumnType.INTEGER -> cursor.getLong(cursorIndex).toDouble()
                 ColumnType.FLOAT -> cursor.getDouble(cursorIndex)
                 ColumnType.STRING -> {
                     val stringValue = cursor.getString(cursorIndex)
@@ -733,7 +733,7 @@ internal class JdbcResultSet(
         return try {
             val cursorIndex = columnIndex - 1
             when (columnType(cursorIndex)) {
-                ColumnType.INTEGER -> cursor.getLong(cursorIndex)
+                ColumnType.INTEGER -> integerObject(cursor.getLong(cursorIndex), targetType)
                 ColumnType.FLOAT -> floatingObject(cursor.getDouble(cursorIndex), targetType)
                 ColumnType.STRING -> cursor.getString(cursorIndex)
                 ColumnType.BLOB -> cursor.getBlob(cursorIndex)
@@ -768,6 +768,7 @@ internal class JdbcResultSet(
         return try {
             val converted = when {
                 type == Int::class.java && value is Int -> value
+                type == Long::class.java && value is Long -> value
                 type.isInstance(value) -> value
                 type == String::class.java -> value.toString()
                 type == BigDecimal::class.java -> decimalObject(value)
@@ -787,15 +788,31 @@ internal class JdbcResultSet(
         }
     }
 
-    private fun floatingObject(value: Double, targetType: Class<*>?): Any {
-        if (targetType != Int::class.java && targetType != Int::class.javaObjectType) return value
+    private fun integerObject(value: Long, targetType: Class<*>?): Any {
+        if (targetType != Int::class.java && targetType != Int::class.javaObjectType) {
+            return value
+        }
         return try {
-            val integral = integralValue(value)
-            require(integral in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) { "Numeric value outside target range" }
-            integral.toInt()
+            checkedInt(value)
+        } catch (e: IllegalArgumentException) {
+            throw objectConversionException(Long::class.javaObjectType, targetType, e)
+        }
+    }
+
+    private fun floatingObject(value: Double, targetType: Class<*>?): Any {
+        if (targetType != Int::class.java && targetType != Int::class.javaObjectType) {
+            return value
+        }
+        return try {
+            checkedInt(integralValue(value))
         } catch (e: IllegalArgumentException) {
             throw objectConversionException(Double::class.javaObjectType, targetType, e)
         }
+    }
+
+    private fun checkedInt(value: Long): Int {
+        require(value in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) { "Numeric value outside target range" }
+        return value.toInt()
     }
 
     private fun numericObject(value: Any, type: Class<*>): Any? = when (type) {

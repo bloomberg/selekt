@@ -1104,6 +1104,41 @@ internal class ExternalSQLiteTest {
     }
 
     @Test
+    fun `UTF-8 binding preserves values across the small buffer boundary and rebinding`() =
+        withStatement("SELECT ?") { statement ->
+            val values = listOf(
+                "", "a\u0000b", "é".repeat(256), "漢".repeat(171),
+                "a".repeat(511), "a".repeat(512), "a".repeat(513), "é".repeat(1_024),
+                "a".repeat(511) + "\uD800", "a".repeat(512) + "\uD800", "last"
+            )
+            repeat(2) {
+                values.forEach { value ->
+                    val expected = value.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8)
+                    assertEquals(SQL_OK, sqlite.bindText(statement, 1, value))
+                    assertEquals(SQL_ROW, sqlite.step(statement))
+                    assertEquals(expected, sqlite.columnText(statement, 0))
+                    assertEquals(SQL_OK, sqlite.reset(statement))
+                }
+            }
+        }
+
+    @Test
+    fun `UTF-8 binding owns its value after another bind and a rejected parameter index`() =
+        withStatement("SELECT ?") { retained ->
+            withStatement("SELECT ?") { overwritten ->
+                listOf(511, 512, 513).forEach { byteLength ->
+                    val expected = "é".repeat(byteLength / 2) + "a".repeat(byteLength % 2)
+                    assertEquals(SQL_OK, sqlite.bindText(retained, 1, expected))
+                    assertEquals(SQL_OK, sqlite.bindText(overwritten, 1, "z".repeat(byteLength)))
+                    assertEquals(SQL_RANGE, sqlite.bindText(retained, 2, "rejected"))
+                    assertEquals(SQL_ROW, sqlite.step(retained))
+                    assertEquals(expected, sqlite.columnText(retained, 0))
+                    assertEquals(SQL_OK, sqlite.reset(retained))
+                }
+            }
+        }
+
+    @Test
     fun `ASCII text binding covers ASCII and Unicode boundaries without changing rejected bindings`() =
         withStatement("SELECT ?") { statement ->
             val handle = sqlite.newStatementHandle(statement)
