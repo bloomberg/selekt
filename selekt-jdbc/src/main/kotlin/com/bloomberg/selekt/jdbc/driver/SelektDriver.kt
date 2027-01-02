@@ -82,6 +82,12 @@ internal const val DEFAULT_JDBC_POOL_SIZE = 4
  * Transactions belong to the JDBC connection and support sequential handoff between threads.
  * Competing logical connections on the transaction's active thread are rejected to avoid a writer-pool deadlock.
  *
+ * Calendar arguments control temporal text time zones and chronology without mutating the Calendar. Invalid date
+ * and time fields raise SQLException; Calendar leniency controls DST gaps. SQL NULL alone returns null.
+ * Integer epochs and REAL Julian days are accepted.
+ * SQL Date/Time/Timestamp bindings retain their text format. java.util.Date binds epoch milliseconds and
+ * Instant binds ISO text with an explicit UTC offset.
+ *
  * A private in-memory database is released when its final JDBC connection closes. Use an explicitly
  * owned [SelektDataSource] to retain an in-memory database between connections.
  *
